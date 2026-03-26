@@ -52,6 +52,7 @@ const sidebars: SidebarsConfig = {
             'user-guide/messaging/mattermost',
             'user-guide/messaging/matrix',
             'user-guide/messaging/dingtalk',
+            'user-guide/messaging/weixin',
             'user-guide/messaging/open-webui',
             'user-guide/messaging/webhooks',
           ],
