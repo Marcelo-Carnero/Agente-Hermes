@@ -28,8 +28,6 @@ from hermes_cli.auth import (
     _load_auth_store,
     _load_provider_state,
     _resolve_zai_base_url,
-    read_credential_pool,
-    write_credential_pool,
 )
 
 logger = logging.getLogger(__name__)

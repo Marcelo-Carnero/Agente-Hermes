@@ -1055,3 +1055,9 @@ def test_release_lease_decrements_counter(tmp_path, monkeypatch):
 
     pool.release_lease("cred-1")
     assert pool.active_lease_count("cred-1") == 0
+
+
+def test_credential_pool_does_not_directly_import_pool_store_helpers_from_auth():
+    source = Path("agent/credential_pool.py").read_text(encoding="utf-8")
+    assert "read_credential_pool," not in source
+    assert "write_credential_pool," not in source
