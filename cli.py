@@ -2975,6 +2975,44 @@ class HermesCLI:
         flush_tool_summary()
         print()
     
+    def _handle_editor_command(self):
+        """Open $EDITOR to compose a long message, then return it for sending."""
+        import shutil
+        import tempfile
+        editor = os.environ.get("EDITOR") or os.environ.get("VISUAL")
+        if not editor:
+            for cmd in ("nano", "vim", "vi", "code", "notepad"):
+                if shutil.which(cmd):
+                    editor = cmd
+                    break
+        if not editor:
+            _cprint(f"{_DIM}No editor found. Set $EDITOR or install nano/vim.{_RST}")
+            return None
+        tf_path = None
+        try:
+            fd, tf_path = tempfile.mkstemp(suffix=".md", prefix="hermes_")
+            os.close(fd)
+            _cprint(f"{_DIM}Opening {editor}... Save and close to send, leave empty to cancel.{_RST}")
+            import shlex
+            import subprocess as _sp
+            _sp.call(shlex.split(editor) + [tf_path])
+            content = Path(tf_path).read_text(encoding="utf-8").strip()
+            if content:
+                _cprint(f"{_DIM}({len(content)} chars from editor){_RST}")
+                return content
+            else:
+                _cprint(f"{_DIM}Editor returned empty content — cancelled.{_RST}")
+                return None
+        except Exception as e:
+            _cprint(f"{_DIM}Editor error: {e}{_RST}")
+            return None
+        finally:
+            if tf_path:
+                try:
+                    os.unlink(tf_path)
+                except OSError:
+                    pass
+
     def new_session(self, silent=False):
         """Start a fresh session with a new session ID and cleared agent state."""
         if self.agent and self.conversation_history:
@@ -3824,6 +3862,10 @@ class HermesCLI:
                         _cprint("  No title set. Usage: /title <your session title>")
                 else:
                     _cprint("  Session database not available.")
+        elif canonical == "editor":
+            editor_text = self._handle_editor_command()
+            if editor_text and hasattr(self, '_pending_input'):
+                self._pending_input.put(editor_text)
         elif canonical == "new":
             self.new_session()
         elif canonical == "resume":
