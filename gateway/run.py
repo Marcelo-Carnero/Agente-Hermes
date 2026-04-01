@@ -299,6 +299,8 @@ def _resolve_runtime_agent_kwargs() -> dict:
         "command": runtime.get("command"),
         "args": list(runtime.get("args") or []),
         "credential_pool": runtime.get("credential_pool"),
+        "uses_platform_auth": runtime.get("uses_platform_auth", False),
+        "platform_credentials": runtime.get("platform_credentials", {}),
     }
 
 
@@ -646,7 +648,7 @@ class GatewayRunner:
 
             from run_agent import AIAgent
             runtime_kwargs = _resolve_runtime_agent_kwargs()
-            if not runtime_kwargs.get("api_key"):
+            if not runtime_kwargs.get("api_key") and not runtime_kwargs.get("uses_platform_auth"):
                 return
 
             # Resolve model from config — AIAgent's default is OpenRouter-
@@ -788,6 +790,7 @@ class GatewayRunner:
             "api_mode": runtime_kwargs.get("api_mode"),
             "command": runtime_kwargs.get("command"),
             "args": list(runtime_kwargs.get("args") or []),
+            "platform_credentials": runtime_kwargs.get("platform_credentials", {}),
         }
         return resolve_turn_route(user_message, getattr(self, "_smart_model_routing", {}), primary)
 
@@ -3934,7 +3937,7 @@ class GatewayRunner:
 
         try:
             runtime_kwargs = _resolve_runtime_agent_kwargs()
-            if not runtime_kwargs.get("api_key"):
+            if not runtime_kwargs.get("api_key") and not runtime_kwargs.get("uses_platform_auth"):
                 await adapter.send(
                     source.chat_id,
                     f"❌ Background task {task_id} failed: no provider credentials configured.",
@@ -4100,7 +4103,7 @@ class GatewayRunner:
 
         try:
             runtime_kwargs = _resolve_runtime_agent_kwargs()
-            if not runtime_kwargs.get("api_key"):
+            if not runtime_kwargs.get("api_key") and not runtime_kwargs.get("uses_platform_auth"):
                 await adapter.send(
                     source.chat_id,
                     "❌ /btw failed: no provider credentials configured.",
@@ -4377,7 +4380,7 @@ class GatewayRunner:
             from agent.model_metadata import estimate_messages_tokens_rough
 
             runtime_kwargs = _resolve_runtime_agent_kwargs()
-            if not runtime_kwargs.get("api_key"):
+            if not runtime_kwargs.get("api_key") and not runtime_kwargs.get("uses_platform_auth"):
                 return "No provider configured -- cannot compress."
 
             # Resolve model from config (same reason as memory flush above).
