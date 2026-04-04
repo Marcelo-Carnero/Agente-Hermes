@@ -43,7 +43,7 @@ import uuid
 _IS_WINDOWS = platform.system() == "Windows"
 from tools.environments.local import _find_shell, _sanitize_subprocess_env
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Protocol
 
 from hermes_cli.config import get_hermes_home
 
@@ -81,9 +81,162 @@ class ProcessSession:
     watcher_chat_id: str = ""
     watcher_thread_id: str = ""
     watcher_interval: int = 0                   # 0 = no watcher configured
+    background_adapter: Any = None             # Non-local background process adapter
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _reader_thread: Optional[threading.Thread] = field(default=None, repr=False)
     _pty: Any = field(default=None, repr=False)  # ptyprocess handle (when use_pty=True)
+
+
+class BackgroundProcessAdapter(Protocol):
+    """Common non-local background-process contract for all environment backends."""
+
+    def spawn(self, timeout: int) -> dict:
+        """Start the detached process and return initial metadata/output."""
+
+    def poll(self, timeout: int) -> dict:
+        """Refresh status and output without blocking indefinitely."""
+
+    def wait(self, timeout: int) -> dict:
+        """Block for up to timeout seconds and return updated status/output."""
+
+    def kill(self, timeout: int) -> dict:
+        """Terminate the detached process and return final status/output."""
+
+
+@dataclass
+class NativeEnvironmentBackgroundAdapter:
+    """Adapter for backends that expose native detached-process hooks."""
+
+    env: Any
+    command: str
+    cwd: str
+    handle: Any = None
+
+    def spawn(self, timeout: int) -> dict:
+        result = self.env.spawn_background_process(self.command, cwd=self.cwd, timeout=timeout)
+        self.handle = result.get("handle")
+        if self.handle is None:
+            raise ValueError("Native background spawn did not return a handle")
+        return result
+
+    def poll(self, timeout: int) -> dict:
+        return self.env.poll_background_process(self.handle, timeout=timeout)
+
+    def wait(self, timeout: int) -> dict:
+        return self.env.wait_background_process(self.handle, timeout=timeout)
+
+    def kill(self, timeout: int) -> dict:
+        return self.env.kill_background_process(self.handle, timeout=timeout)
+
+    def checkpoint_data(self) -> dict | None:
+        serialize = getattr(self.env, "serialize_background_handle", None)
+        if not callable(serialize) or self.handle is None:
+            return None
+        return serialize(self.handle)
+
+    @classmethod
+    def recover_from_checkpoint(cls, checkpoint: dict) -> "NativeEnvironmentBackgroundAdapter":
+        backend = checkpoint.get("backend")
+        if backend == "vercel_sandbox":
+            from tools.environments.vercel_sandbox import VercelSandboxEnvironment
+
+            env, handle = VercelSandboxEnvironment.recover_background_handle(checkpoint)
+            return cls(
+                env=env,
+                command=checkpoint.get("command", "unknown"),
+                cwd=checkpoint.get("cwd", ""),
+                handle=handle,
+            )
+        raise ValueError(f"Unsupported native background checkpoint backend: {backend}")
+
+
+@dataclass
+class ShellEnvironmentBackgroundAdapter:
+    """Adapter for the existing PID/log-file shell emulation path."""
+
+    env: Any
+    command: str
+    session_id: str
+    pid: Optional[int] = None
+    log_path: str = ""
+    pid_path: str = ""
+
+    def spawn(self, timeout: int) -> dict:
+        self.log_path = f"/tmp/hermes_bg_{self.session_id}.log"
+        self.pid_path = f"/tmp/hermes_bg_{self.session_id}.pid"
+        quoted_command = shlex.quote(self.command)
+        bg_command = (
+            f"nohup bash -c {quoted_command} > {self.log_path} 2>&1 & "
+            f"echo $! > {self.pid_path} && cat {self.pid_path}"
+        )
+        result = self.env.execute(bg_command, timeout=timeout)
+        output = result.get("output", "").strip()
+        for line in output.splitlines():
+            line = line.strip()
+            if line.isdigit():
+                self.pid = int(line)
+                break
+        return {
+            "status": "running",
+            "pid": self.pid,
+            "output": "",
+        }
+
+    def poll(self, timeout: int) -> dict:
+        result = self.env.execute(f"cat {self.log_path} 2>/dev/null", timeout=max(timeout, 10))
+        check = self.env.execute(
+            f"kill -0 $(cat {self.pid_path} 2>/dev/null) 2>/dev/null; echo $?",
+            timeout=min(timeout, 5) or 5,
+        )
+        check_output = check.get("output", "").strip()
+        running = not check_output or check_output.splitlines()[-1].strip() == "0"
+        output = result.get("output", "")
+
+        if running:
+            return {"status": "running", "pid": self.pid, "output": output}
+
+        exit_result = self.env.execute(
+            f"wait $(cat {self.pid_path} 2>/dev/null) 2>/dev/null; echo $?",
+            timeout=min(timeout, 5) or 5,
+        )
+        exit_str = exit_result.get("output", "").strip()
+        try:
+            exit_code = int(exit_str.splitlines()[-1].strip())
+        except (ValueError, IndexError):
+            exit_code = -1
+        return {
+            "status": "exited",
+            "exited": True,
+            "exit_code": exit_code,
+            "pid": self.pid,
+            "output": output,
+        }
+
+    def wait(self, timeout: int) -> dict:
+        return self.poll(timeout=timeout)
+
+    def kill(self, timeout: int) -> dict:
+        if self.pid is None:
+            self.pid = self._read_pid(timeout=timeout)
+        if self.pid is not None:
+            self.env.execute(f"kill {self.pid} 2>/dev/null", timeout=min(timeout, 5) or 5)
+        output = self.env.execute(f"cat {self.log_path} 2>/dev/null", timeout=min(timeout, 5) or 5).get("output", "")
+        return {
+            "status": "killed",
+            "exited": True,
+            "exit_code": -15,
+            "pid": self.pid,
+            "output": output,
+        }
+
+    def _read_pid(self, timeout: int) -> Optional[int]:
+        result = self.env.execute(f"cat {self.pid_path} 2>/dev/null", timeout=min(timeout, 5) or 5)
+        output = result.get("output", "").strip()
+        for line in output.splitlines():
+            line = line.strip()
+            if line.isdigit():
+                return int(line)
+        return None
 
 
 class ProcessRegistry:
@@ -119,6 +272,56 @@ class ProcessRegistry:
         while lines and any(noise in lines[0] for noise in ProcessRegistry._SHELL_NOISE_SUBSTRINGS):
             lines.pop(0)
         return "\n".join(lines)
+
+    @staticmethod
+    def _make_env_background_adapter(
+        env: Any,
+        command: str,
+        session_id: str,
+        cwd: Optional[str],
+    ) -> BackgroundProcessAdapter:
+        """Build the environment adapter used for detached background sessions."""
+        required = (
+            "spawn_background_process",
+            "poll_background_process",
+            "wait_background_process",
+            "kill_background_process",
+        )
+        if all(callable(getattr(env, name, None)) for name in required):
+            return NativeEnvironmentBackgroundAdapter(env=env, command=command, cwd=cwd or "")
+        return ShellEnvironmentBackgroundAdapter(env=env, command=command, session_id=session_id)
+
+    def _sync_env_session_result(self, session: ProcessSession, result: Optional[dict]) -> None:
+        """Merge an environment-backed adapter result into the tracked session state."""
+        if not result:
+            return
+
+        with session._lock:
+            if result.get("pid") is not None:
+                session.pid = result["pid"]
+
+            full_output = result.get("output")
+            if full_output is not None:
+                session.output_buffer = str(full_output)[-session.max_output_chars:]
+            else:
+                output_delta = result.get("output_delta")
+                if output_delta:
+                    session.output_buffer += str(output_delta)
+                    if len(session.output_buffer) > session.max_output_chars:
+                        session.output_buffer = session.output_buffer[-session.max_output_chars:]
+
+            status = str(result.get("status", "")).lower()
+            exited = bool(result.get("exited"))
+            if status in {"exited", "completed", "failed", "killed"}:
+                exited = True
+
+            if result.get("exit_code") is not None:
+                session.exit_code = result["exit_code"]
+            if exited:
+                session.exited = True
+
+        if session.exited:
+            self._move_to_finished(session)
 
     # ----- Spawn -----
 
@@ -264,43 +467,24 @@ class ProcessRegistry:
             env_ref=env,
         )
 
-        # Run the command in the sandbox with output capture
-        log_path = f"/tmp/hermes_bg_{session.id}.log"
-        pid_path = f"/tmp/hermes_bg_{session.id}.pid"
-        quoted_command = shlex.quote(command)
-        bg_command = (
-            f"nohup bash -c {quoted_command} > {log_path} 2>&1 & "
-            f"echo $! > {pid_path} && cat {pid_path}"
+        session.background_adapter = self._make_env_background_adapter(
+            env=env,
+            command=command,
+            session_id=session.id,
+            cwd=cwd,
         )
-
         try:
-            result = env.execute(bg_command, timeout=timeout)
-            output = result.get("output", "").strip()
-            # Try to extract the PID from the output
-            for line in output.splitlines():
-                line = line.strip()
-                if line.isdigit():
-                    session.pid = int(line)
-                    break
+            result = session.background_adapter.spawn(timeout=timeout)
+            self._sync_env_session_result(session, result)
         except Exception as e:
             session.exited = True
             session.exit_code = -1
             session.output_buffer = f"Failed to start: {e}"
 
-        if not session.exited:
-            # Start a poller thread that periodically reads the log file
-            reader = threading.Thread(
-                target=self._env_poller_loop,
-                args=(session, env, log_path, pid_path),
-                daemon=True,
-                name=f"proc-poller-{session.id}",
-            )
-            session._reader_thread = reader
-            reader.start()
-
         with self._lock:
             self._prune_if_needed()
-            self._running[session.id] = session
+            target = self._finished if session.exited else self._running
+            target[session.id] = session
 
         self._write_checkpoint()
         return session
@@ -333,50 +517,6 @@ class ProcessRegistry:
         session.exited = True
         session.exit_code = session.process.returncode
         self._move_to_finished(session)
-
-    def _env_poller_loop(
-        self, session: ProcessSession, env: Any, log_path: str, pid_path: str
-    ):
-        """Background thread: poll a sandbox log file for non-local backends."""
-        while not session.exited:
-            time.sleep(2)  # Poll every 2 seconds
-            try:
-                # Read new output from the log file
-                result = env.execute(f"cat {log_path} 2>/dev/null", timeout=10)
-                new_output = result.get("output", "")
-                if new_output:
-                    with session._lock:
-                        session.output_buffer = new_output
-                        if len(session.output_buffer) > session.max_output_chars:
-                            session.output_buffer = session.output_buffer[-session.max_output_chars:]
-
-                # Check if process is still running
-                check = env.execute(
-                    f"kill -0 $(cat {pid_path} 2>/dev/null) 2>/dev/null; echo $?",
-                    timeout=5,
-                )
-                check_output = check.get("output", "").strip()
-                if check_output and check_output.splitlines()[-1].strip() != "0":
-                    # Process has exited -- get exit code
-                    exit_result = env.execute(
-                        f"wait $(cat {pid_path} 2>/dev/null) 2>/dev/null; echo $?",
-                        timeout=5,
-                    )
-                    exit_str = exit_result.get("output", "").strip()
-                    try:
-                        session.exit_code = int(exit_str.splitlines()[-1].strip())
-                    except (ValueError, IndexError):
-                        session.exit_code = -1
-                    session.exited = True
-                    self._move_to_finished(session)
-                    return
-
-            except Exception:
-                # Environment might be gone (sandbox reaped, etc.)
-                session.exited = True
-                session.exit_code = -1
-                self._move_to_finished(session)
-                return
 
     def _pty_reader_loop(self, session: ProcessSession):
         """Background thread: read output from a PTY process."""
@@ -430,6 +570,17 @@ class ProcessRegistry:
         if session is None:
             return {"status": "not_found", "error": f"No process with ID {session_id}"}
 
+        if session.background_adapter and not session.exited:
+            try:
+                adapter_result = session.background_adapter.poll(timeout=5)
+                self._sync_env_session_result(session, adapter_result)
+            except Exception as e:
+                session.exited = True
+                session.exit_code = -1
+                with session._lock:
+                    session.output_buffer = f"{session.output_buffer}\nBackground poll failed: {e}".strip()
+                self._move_to_finished(session)
+
         with session._lock:
             output_preview = strip_ansi(session.output_buffer[-1000:]) if session.output_buffer else ""
 
@@ -455,6 +606,13 @@ class ProcessRegistry:
         session = self.get(session_id)
         if session is None:
             return {"status": "not_found", "error": f"No process with ID {session_id}"}
+
+        if session.background_adapter and not session.exited:
+            try:
+                adapter_result = session.background_adapter.poll(timeout=5)
+                self._sync_env_session_result(session, adapter_result)
+            except Exception:
+                pass
 
         with session._lock:
             full_output = strip_ansi(session.output_buffer)
@@ -512,6 +670,18 @@ class ProcessRegistry:
         deadline = time.monotonic() + effective_timeout
 
         while time.monotonic() < deadline:
+            if session.background_adapter and not session.exited:
+                try:
+                    remaining = max(1, int(deadline - time.monotonic()))
+                    adapter_result = session.background_adapter.wait(timeout=min(5, remaining))
+                    self._sync_env_session_result(session, adapter_result)
+                except Exception as e:
+                    session.exited = True
+                    session.exit_code = -1
+                    with session._lock:
+                        session.output_buffer = f"{session.output_buffer}\nBackground wait failed: {e}".strip()
+                    self._move_to_finished(session)
+
             if session.exited:
                 result = {
                     "status": "exited",
@@ -574,12 +744,13 @@ class ProcessRegistry:
                         os.killpg(os.getpgid(session.process.pid), signal.SIGTERM)
                 except (ProcessLookupError, PermissionError):
                     session.process.kill()
-            elif session.env_ref and session.pid:
-                # Non-local -- kill inside sandbox
-                session.env_ref.execute(f"kill {session.pid} 2>/dev/null", timeout=5)
-            session.exited = True
-            session.exit_code = -15  # SIGTERM
-            self._move_to_finished(session)
+            elif session.background_adapter:
+                adapter_result = session.background_adapter.kill(timeout=5)
+                self._sync_env_session_result(session, adapter_result)
+            if not session.exited:
+                session.exited = True
+                session.exit_code = -15  # SIGTERM
+                self._move_to_finished(session)
             self._write_checkpoint()
             return {"status": "killed", "session_id": session.id}
         except Exception as e:
@@ -722,6 +893,10 @@ class ProcessRegistry:
                             "watcher_thread_id": s.watcher_thread_id,
                             "watcher_interval": s.watcher_interval,
                         })
+                        if s.background_adapter and hasattr(s.background_adapter, "checkpoint_data"):
+                            checkpoint = s.background_adapter.checkpoint_data()
+                            if checkpoint:
+                                entries[-1]["background_checkpoint"] = checkpoint
             
             # Atomic write to avoid corruption on crash
             from utils import atomic_json_write
@@ -745,6 +920,50 @@ class ProcessRegistry:
 
         recovered = 0
         for entry in entries:
+            background_checkpoint = entry.get("background_checkpoint")
+            if background_checkpoint:
+                try:
+                    adapter = NativeEnvironmentBackgroundAdapter.recover_from_checkpoint(background_checkpoint)
+                    session = ProcessSession(
+                        id=entry["session_id"],
+                        command=entry.get("command", "unknown"),
+                        task_id=entry.get("task_id", ""),
+                        session_key=entry.get("session_key", ""),
+                        pid=entry.get("pid"),
+                        env_ref=adapter.env,
+                        cwd=entry.get("cwd"),
+                        started_at=entry.get("started_at", time.time()),
+                        watcher_platform=entry.get("watcher_platform", ""),
+                        watcher_chat_id=entry.get("watcher_chat_id", ""),
+                        watcher_thread_id=entry.get("watcher_thread_id", ""),
+                        watcher_interval=entry.get("watcher_interval", 0),
+                        background_adapter=adapter,
+                    )
+                    with self._lock:
+                        self._running[session.id] = session
+                    recovered += 1
+                    logger.info(
+                        "Recovered native background process: %s (%s)",
+                        session.command[:60],
+                        background_checkpoint.get("backend", "native"),
+                    )
+                    if session.watcher_interval > 0:
+                        self.pending_watchers.append({
+                            "session_id": session.id,
+                            "check_interval": session.watcher_interval,
+                            "session_key": session.session_key,
+                            "platform": session.watcher_platform,
+                            "chat_id": session.watcher_chat_id,
+                            "thread_id": session.watcher_thread_id,
+                        })
+                    continue
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to recover native background process %s: %s",
+                        entry.get("session_id", "unknown"),
+                        exc,
+                    )
+
             pid = entry.get("pid")
             if not pid:
                 continue

@@ -122,6 +122,7 @@ uv pip install -e "."
 | `cron` | Cron expression parsing for scheduled tasks | `uv pip install -e ".[cron]"` |
 | `cli` | Terminal menu UI for setup wizard | `uv pip install -e ".[cli]"` |
 | `modal` | Modal cloud execution backend | `uv pip install -e ".[modal]"` |
+| `vercel` | Vercel Sandbox backend support | `uv pip install -e ".[vercel]"` |
 | `tts-premium` | ElevenLabs premium voices | `uv pip install -e ".[tts-premium]"` |
 | `voice` | CLI microphone input + audio playback | `uv pip install -e ".[voice]"` |
 | `pty` | PTY terminal support | `uv pip install -e ".[pty]"` |
@@ -133,6 +134,8 @@ uv pip install -e "."
 | `dev` | pytest & test utilities | `uv pip install -e ".[dev]"` |
 
 You can combine extras: `uv pip install -e ".[messaging,cron]"`
+
+For Vercel Sandbox specifically, the supported install path is `uv pip install -e ".[vercel]"` from a source checkout, or `pip install 'hermes-agent[vercel]'` from PyPI.
 
 </details>
 
