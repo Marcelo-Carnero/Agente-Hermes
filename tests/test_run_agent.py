@@ -19,6 +19,7 @@ import pytest
 import run_agent
 from run_agent import AIAgent
 from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
+from agent.lcm.engine import CompactionAction
 
 
 # ---------------------------------------------------------------------------
@@ -484,14 +485,15 @@ class TestInit:
             patch("run_agent.get_tool_definitions", return_value=tools),
             patch("run_agent.check_toolset_requirements", return_value={}),
             patch("run_agent.OpenAI"),
+            patch("hermes_cli.config.load_config", return_value={"lcm": {"enabled": False}}),
         ):
             a = AIAgent(
-                api_key="test-key-1234567890",
+                api_key="test-k...7890",
                 quiet_mode=True,
                 skip_context_files=True,
                 skip_memory=True,
             )
-            assert a.valid_tool_names == {"web_search", "terminal"}
+            assert {"web_search", "terminal"}.issubset(a.valid_tool_names)
 
     def test_session_id_auto_generated(self):
         """Session ID should be auto-generated in YYYYMMDD_HHMMSS_<hex6> format."""
@@ -636,6 +638,10 @@ class TestBuildSystemPrompt:
             patch("run_agent.get_toolset_for_tool", create=True, side_effect=toolset_map.get),
             patch("run_agent.build_skills_system_prompt", return_value="SKILLS_PROMPT") as mock_skills,
             patch("run_agent.OpenAI"),
+            # Prevent LCM tools from polluting the controlled tool set
+            patch("agent.lcm.tools.LCM_TOOL_SCHEMAS", {}),
+            # Prevent memory_* tools from polluting the controlled tool set
+            patch("agent.lcm.hrr.schemas.MEMORY_TOOL_SCHEMAS", {}),
         ):
             agent = AIAgent(
                 api_key="test-k...7890",
@@ -1400,6 +1406,26 @@ class TestHandleMaxIterations:
         assert "reasoning" not in kwargs.get("extra_body", {})
 
 
+def _make_mock_lcm(*, tau_soft: float = 2.0, check_thresholds_return=None):
+    """Return a MagicMock LcmEngine suitable for run_conversation tests.
+
+    tau_soft >= 1.0 means auto-compaction never triggers (safe default for most
+    tests).  Pass check_thresholds_return to override what check_thresholds()
+    returns so tests that exercise the compression path can trigger it.
+    """
+    if check_thresholds_return is None:
+        check_thresholds_return = CompactionAction.NONE
+    lcm = MagicMock()
+    lcm.context_length = 128_000
+    lcm.config.tau_soft = tau_soft
+    lcm.config.tau_hard = 2.0
+    lcm.config.protect_last_n = 4
+    lcm.active_tokens.return_value = 0
+    lcm.check_thresholds.return_value = check_thresholds_return
+    lcm.active_messages.return_value = []
+    return lcm
+
+
 class TestRunConversation:
     """Tests for the main run_conversation method.
 
@@ -1414,6 +1440,7 @@ class TestRunConversation:
         agent.tool_delay = 0
         agent.compression_enabled = False
         agent.save_trajectories = False
+        agent.lcm_engine = _make_mock_lcm()
 
     def test_stop_finish_reason_returns_response(self, agent):
         self._setup_agent(agent)
@@ -1615,9 +1642,12 @@ class TestRunConversation:
         assert result["final_response"] == "Recovered after remint"
 
     def test_context_compression_triggered(self, agent):
-        """When compressor says should_compress, compression runs."""
+        """When LCM check_thresholds fires, _lcm_compact is called and the conversation completes."""
         self._setup_agent(agent)
-        agent.compression_enabled = True
+        # Override the mock lcm_engine so check_thresholds signals compaction needed
+        agent.lcm_engine = _make_mock_lcm(
+            check_thresholds_return=CompactionAction.BLOCKING
+        )
 
         tc = _mock_tool_call(name="web_search", arguments="{}", call_id="c1")
         resp1 = _mock_response(content="", finish_reason="tool_calls", tool_calls=[tc])
@@ -1626,21 +1656,17 @@ class TestRunConversation:
 
         with (
             patch("run_agent.handle_function_call", return_value="result"),
-            patch.object(
-                agent.context_compressor, "should_compress", return_value=True
-            ),
-            patch.object(agent, "_compress_context") as mock_compress,
+            patch.object(agent, "_lcm_compact") as mock_compact,
             patch.object(agent, "_persist_session"),
             patch.object(agent, "_save_trajectory"),
             patch.object(agent, "_cleanup_task_resources"),
         ):
-            # _compress_context should return (messages, system_prompt)
-            mock_compress.return_value = (
+            mock_compact.return_value = (
                 [{"role": "user", "content": "search something"}],
                 "compressed system prompt",
             )
             result = agent.run_conversation("search something")
-        mock_compress.assert_called_once()
+        mock_compact.assert_called_once()
         assert result["final_response"] == "All done"
         assert result["completed"] is True
 
@@ -1757,6 +1783,7 @@ class TestRetryExhaustion:
         agent.tool_delay = 0
         agent.compression_enabled = False
         agent.save_trajectories = False
+        agent.lcm_engine = _make_mock_lcm()
 
     @staticmethod
     def _make_fast_time_mock():
