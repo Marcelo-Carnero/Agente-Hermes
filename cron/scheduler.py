@@ -84,8 +84,15 @@ def _resolve_delivery_target(job: dict) -> Optional[dict]:
 
     if ":" in deliver:
         platform_name, rest = deliver.split(":", 1)
+        # SimpleX group IDs use "group:<N>" format which contains an embedded
+        # colon — do NOT split on that colon.  Any trailing suffix (e.g. a
+        # base64 invitation hash appended by the agent) is discarded.
+        if platform_name.lower() == "simplex" and rest.startswith("group:"):
+            group_parts = rest.split(":")
+            chat_id = f"group:{group_parts[1]}"
+            thread_id = None
         # Check for thread_id suffix (e.g. "telegram:-1003724596514:17")
-        if ":" in rest:
+        elif ":" in rest:
             chat_id, thread_id = rest.split(":", 1)
         else:
             chat_id, thread_id = rest, None
@@ -168,6 +175,7 @@ def _deliver_result(job: dict, content: str) -> None:
         "wecom": Platform.WECOM,
         "email": Platform.EMAIL,
         "sms": Platform.SMS,
+        "simplex": Platform.SIMPLEX,
     }
     platform = platform_map.get(platform_name.lower())
     if not platform:
