@@ -303,7 +303,7 @@ class _NativeEnv:
             "timeout": 30,
             "task_id": "task-1",
             "persistent_filesystem": True,
-            "resource_config": {"cpu": 1, "memory": 2048, "disk": 51200},
+            "resource_config": {"cpu": 1, "disk": 51200},
         })
 
 
@@ -520,7 +520,7 @@ class TestCheckpoint:
                 "timeout": 30,
                 "task_id": "task-1",
                 "persistent_filesystem": True,
-                "resource_config": {"cpu": 1, "memory": 2048, "disk": 51200},
+                "resource_config": {"cpu": 1, "disk": 51200},
             },
         }]))
         recovered_adapter = NativeEnvironmentBackgroundAdapter(

@@ -72,56 +72,111 @@ def _delete_snapshot(task_id: str, snapshot_id: str | None = None) -> None:
         _save_snapshots(snapshots)
 
 
-def _normalize_vcpus(value: float | int | None) -> int | None:
-    if value in (None, 0):
-        return None
-    if value < 0:
-        raise ValueError("Vercel Sandbox cpu must be a positive whole number of vCPUs")
-    if int(value) != value:
-        raise ValueError("Vercel Sandbox cpu must be a whole number of vCPUs")
-    vcpus = int(value)
-    if vcpus <= 0:
-        raise ValueError("Vercel Sandbox cpu must be greater than zero")
-    return vcpus
+@dataclass(frozen=True)
+class VercelResourceConstraints:
+    """Typed Vercel resource contract persisted across checkpoint recovery."""
 
+    cpu: int = 1
+    disk: int = _DEFAULT_SHARED_CONTAINER_DISK_MB
 
-def _build_vercel_resources(resource_config: dict[str, Any]) -> dict[str, int] | None:
-    resources: dict[str, int] = {}
+    @classmethod
+    def from_inputs(
+        cls,
+        *,
+        cpu: float | int | None,
+        memory: Any = None,
+        disk: Any = None,
+    ) -> VercelResourceConstraints:
+        if cpu in (None, 0):
+            normalized_cpu = 1
+        else:
+            if cpu < 0:
+                logger.warning(
+                    "Vercel Sandbox cpu %s is invalid; using default 1 vCPU",
+                    cpu,
+                )
+                normalized_cpu = 1
+            elif int(cpu) != cpu:
+                logger.warning(
+                    "Vercel Sandbox cpu %s is not a whole number; using default 1 vCPU",
+                    cpu,
+                )
+                normalized_cpu = 1
+            else:
+                normalized_cpu = int(cpu)
+                if normalized_cpu <= 0:
+                    logger.warning(
+                        "Vercel Sandbox cpu %s must be greater than zero; using default 1 vCPU",
+                        cpu,
+                    )
+                    normalized_cpu = 1
 
-    vcpus = _normalize_vcpus(resource_config.get("cpu"))
-    effective_vcpus = vcpus or 1
-    resources["vcpus"] = effective_vcpus
+        effective_vcpus = normalized_cpu
 
-    memory = resource_config.get("memory")
-    if memory:
-        memory_mb = int(memory)
-        if memory_mb <= 0:
-            raise ValueError("Vercel Sandbox memory must be a positive integer in MB")
-        required_memory_mb = effective_vcpus * _VERCEL_MEMORY_PER_VCPU_MB
-        if memory_mb == _DEFAULT_GENERIC_CONTAINER_MEMORY_MB:
-            memory_mb = required_memory_mb
-        elif memory_mb != required_memory_mb:
-            raise ValueError(
-                "Vercel Sandbox memory must equal cpu * 2048 MB; "
-                f"requested cpu={effective_vcpus}, memory={memory_mb} MB, "
-                f"expected {required_memory_mb} MB."
+        if memory not in (None, 0):
+            logger.warning(
+                "Vercel Sandbox ignores requested memory=%s MB; "
+                "Vercel derives memory from cpu=%s and will use %s MB",
+                memory,
+                effective_vcpus,
+                effective_vcpus * _VERCEL_MEMORY_PER_VCPU_MB,
             )
-        resources["memory"] = memory_mb
-    else:
-        resources["memory"] = effective_vcpus * _VERCEL_MEMORY_PER_VCPU_MB
 
-    disk = resource_config.get("disk")
-    if disk not in (None, 0):
-        disk_mb = int(disk)
-        if disk_mb <= 0:
-            raise ValueError("Vercel Sandbox disk must be a positive integer in MB")
-        if disk_mb != _DEFAULT_SHARED_CONTAINER_DISK_MB:
-            raise ValueError(
-                "Vercel Sandbox does not support configurable container_disk; "
-                "remove TERMINAL_CONTAINER_DISK or reset it to the shared default (51200 MB)."
-            )
+        if disk in (None, 0):
+            normalized_disk = _DEFAULT_SHARED_CONTAINER_DISK_MB
+        else:
+            normalized_disk = int(disk)
+            if normalized_disk <= 0:
+                logger.warning(
+                    "Vercel Sandbox disk %s is invalid; using shared default %s MB",
+                    disk,
+                    _DEFAULT_SHARED_CONTAINER_DISK_MB,
+                )
+                normalized_disk = _DEFAULT_SHARED_CONTAINER_DISK_MB
+            elif normalized_disk != _DEFAULT_SHARED_CONTAINER_DISK_MB:
+                logger.warning(
+                    "Vercel Sandbox does not support configurable container_disk=%s; using shared default %s MB",
+                    normalized_disk,
+                    _DEFAULT_SHARED_CONTAINER_DISK_MB,
+                )
+                normalized_disk = _DEFAULT_SHARED_CONTAINER_DISK_MB
 
-    return resources
+        return cls(
+            cpu=normalized_cpu,
+            disk=normalized_disk,
+        )
+
+    @classmethod
+    def from_checkpoint(
+        cls,
+        checkpoint: dict[str, Any] | None,
+    ) -> VercelResourceConstraints:
+        payload = checkpoint or {}
+        return cls.from_inputs(
+            cpu=payload.get("cpu"),
+            memory=payload.get("memory"),
+            disk=payload.get("disk"),
+        )
+
+    @property
+    def effective_vcpus(self) -> int:
+        return self.cpu
+
+    @property
+    def effective_memory_mb(self) -> int:
+        return self.effective_vcpus * _VERCEL_MEMORY_PER_VCPU_MB
+
+    def to_vercel_resources(self) -> dict[str, int]:
+        return {
+            "vcpus": self.effective_vcpus,
+            "memory": self.effective_memory_mb,
+        }
+
+    def to_checkpoint(self) -> dict[str, int]:
+        return {
+            "cpu": self.cpu,
+            "disk": self.disk,
+        }
 
 
 @dataclass
@@ -165,11 +220,11 @@ class VercelSandboxEnvironment(BaseEnvironment):
         self._requested_cwd = cwd
         self._persistent = persistent_filesystem
         self._task_id = task_id
-        self._resource_config = {
-            "cpu": cpu,
-            "memory": memory,
-            "disk": disk,
-        }
+        self._resource_constraints = VercelResourceConstraints.from_inputs(
+            cpu=cpu,
+            memory=memory,
+            disk=disk,
+        )
         self._lock = threading.Lock()
         self._sandbox = None
         self._remote_home = "/root"
@@ -184,7 +239,6 @@ class VercelSandboxEnvironment(BaseEnvironment):
             SandboxServerError,
         )
 
-        self._Sandbox = Sandbox
         self._auth_errors = (
             SandboxAuthError,
             SandboxPermissionError,
@@ -192,7 +246,8 @@ class VercelSandboxEnvironment(BaseEnvironment):
             SandboxServerError,
         )
 
-        self._create_sandbox()
+        restore_snapshot = _get_snapshot_restore_candidate(self._task_id) if self._persistent else None
+        self._attach_initial_sandbox(restore_snapshot)
 
     def execute(
         self,
@@ -301,7 +356,7 @@ class VercelSandboxEnvironment(BaseEnvironment):
             "timeout": self.timeout,
             "task_id": self._task_id,
             "persistent_filesystem": self._persistent,
-            "resource_config": dict(self._resource_config),
+            "resource_config": self._resource_constraints.to_checkpoint(),
         }
 
     @classmethod
@@ -334,22 +389,21 @@ class VercelSandboxEnvironment(BaseEnvironment):
         env._requested_cwd = checkpoint.get("cwd") or "/"
         env._persistent = bool(checkpoint.get("persistent_filesystem", True))
         env._task_id = checkpoint.get("task_id") or "default"
-        env._resource_config = dict(checkpoint.get("resource_config") or {})
+        env._resource_constraints = VercelResourceConstraints.from_checkpoint(
+            checkpoint.get("resource_constraints") or checkpoint.get("resource_config")
+        )
         env._lock = threading.Lock()
         env._sandbox = sandbox
         env._remote_home = "/root"
         env._synced_files = {}
         env._closed = False
-        env._Sandbox = Sandbox
         env._auth_errors = (
             SandboxAuthError,
             SandboxPermissionError,
             SandboxRateLimitError,
             SandboxServerError,
         )
-        env._wait_for_running()
-        env._remote_home = env._detect_remote_home()
-        env.cwd = checkpoint.get("cwd") or sandbox.sandbox.cwd or env._remote_home or "/"
+        env._attach_sandbox(sandbox, requested_cwd=checkpoint.get("cwd") or "/")
 
         command = sandbox.get_command(command_id)
         return env, VercelBackgroundHandle(
@@ -393,50 +447,60 @@ class VercelSandboxEnvironment(BaseEnvironment):
             except Exception:
                 pass
 
-    def _create_sandbox(self) -> None:
+    def _attach_initial_sandbox(self, restore_snapshot: str | None) -> None:
+        from vercel.sandbox import Sandbox
+
         sandbox_timeout_seconds = max(self.timeout, self._sandbox_timeout_floor_seconds)
         sandbox_timeout_ms = int((sandbox_timeout_seconds + self._sandbox_timeout_grace_seconds) * 1000)
-        create_kwargs = {
-            "timeout": sandbox_timeout_ms,
-            "runtime": self._runtime,
-            "resources": _build_vercel_resources(self._resource_config),
-        }
-        restore_snapshot = _get_snapshot_restore_candidate(self._task_id) if self._persistent else None
+
         if restore_snapshot:
-            create_kwargs["source"] = {
-                "type": "snapshot",
-                "snapshot_id": restore_snapshot,
-            }
-
-        try:
-            sandbox = self._Sandbox.create(**create_kwargs)
-        except Exception:
-            if not restore_snapshot:
-                raise
-            logger.warning(
-                "Vercel sandbox restore from snapshot %s failed for task %s; retrying fresh sandbox",
-                restore_snapshot[:20],
-                self._task_id,
+            try:
+                sandbox = Sandbox.create(
+                    timeout=sandbox_timeout_ms,
+                    runtime=self._runtime,
+                    resources=self._resource_constraints.to_vercel_resources(),
+                    source={
+                        "type": "snapshot",
+                        "snapshot_id": restore_snapshot,
+                    },
+                )
+            except Exception:
+                logger.warning(
+                    "Vercel sandbox restore from snapshot %s failed for task %s; retrying fresh sandbox",
+                    restore_snapshot[:20],
+                    self._task_id,
+                )
+                _delete_snapshot(self._task_id, restore_snapshot)
+                sandbox = Sandbox.create(
+                    timeout=sandbox_timeout_ms,
+                    runtime=self._runtime,
+                    resources=self._resource_constraints.to_vercel_resources(),
+                )
+        else:
+            sandbox = Sandbox.create(
+                timeout=sandbox_timeout_ms,
+                runtime=self._runtime,
+                resources=self._resource_constraints.to_vercel_resources(),
             )
-            _delete_snapshot(self._task_id, restore_snapshot)
-            create_kwargs.pop("source", None)
-            sandbox = self._Sandbox.create(**create_kwargs)
+        self._attach_sandbox(sandbox, requested_cwd=self._requested_cwd)
 
-        self._sandbox = sandbox
+    def _attach_sandbox(self, sandbox: Any, *, requested_cwd: str) -> None:
         self._closed = False
+        self._sandbox = sandbox
         self._synced_files = {}
         self._wait_for_running()
         self._remote_home = self._detect_remote_home()
 
         default_cwds = {"", "/", "/root", "~"}
-        if self._requested_cwd in default_cwds:
+        if requested_cwd in default_cwds:
             self.cwd = sandbox.sandbox.cwd or self._remote_home or "/"
         else:
-            self.cwd = self._requested_cwd
+            self.cwd = requested_cwd
 
     def _ensure_sandbox_ready(self) -> None:
         if self._sandbox is None:
-            self._create_sandbox()
+            restore_snapshot = _get_snapshot_restore_candidate(self._task_id) if self._persistent else None
+            self._attach_initial_sandbox(restore_snapshot)
             return
 
         try:
@@ -447,7 +511,7 @@ class VercelSandboxEnvironment(BaseEnvironment):
                 self._sandbox.client.close()
             except Exception:
                 pass
-            self._create_sandbox()
+            self._attach_initial_sandbox(None)
             return
 
         status = str(getattr(self._sandbox, "status", "")).lower()
@@ -456,7 +520,7 @@ class VercelSandboxEnvironment(BaseEnvironment):
                 self._sandbox.client.close()
             except Exception:
                 pass
-            self._create_sandbox()
+            self._attach_initial_sandbox(None)
             return
 
         self._wait_for_running()

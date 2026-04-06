@@ -232,6 +232,15 @@ class TestConstructor:
             "memory": 4096,
         }
 
+    def test_warns_and_ignores_explicit_memory_input(self, vercel_sdk, make_env, caplog):
+        make_env(task_id="task-memory-ignored", cpu=2, memory=6144)
+
+        assert vercel_sdk.create_kwargs[0]["resources"] == {
+            "vcpus": 2,
+            "memory": 4096,
+        }
+        assert "ignores requested memory=6144 MB" in caplog.text
+
     def test_defaults_memory_to_2048_per_vcpu(self, vercel_sdk, make_env):
         make_env(task_id="task-default-memory")
 
@@ -248,10 +257,6 @@ class TestConstructor:
             "memory": 4096,
         }
 
-    def test_rejects_memory_not_matching_vcpu_ratio(self, make_env):
-        with pytest.raises(ValueError, match="memory must equal cpu \\* 2048 MB"):
-            make_env(task_id="task-invalid-memory", cpu=2, memory=6144)
-
     def test_treats_shared_default_disk_as_unset(self, vercel_sdk, make_env):
         make_env(task_id="task-default-disk", disk=51200)
 
@@ -260,13 +265,23 @@ class TestConstructor:
             "memory": 2048,
         }
 
-    def test_rejects_non_default_disk_request(self, make_env):
-        with pytest.raises(ValueError, match="does not support configurable container_disk"):
-            make_env(task_id="task-disk-request", disk=8192)
+    def test_caps_non_default_disk_request_to_shared_default(self, make_env, vercel_sdk, caplog):
+        make_env(task_id="task-disk-request", disk=8192)
 
-    def test_rejects_fractional_vcpu(self, make_env):
-        with pytest.raises(ValueError, match="whole number of vCPUs"):
-            make_env(task_id="task-fractional-cpu", cpu=1.5)
+        assert vercel_sdk.create_kwargs[0]["resources"] == {
+            "vcpus": 1,
+            "memory": 2048,
+        }
+        assert "does not support configurable container_disk=8192" in caplog.text
+
+    def test_normalizes_fractional_vcpu_to_default_with_warning(self, make_env, vercel_sdk, caplog):
+        make_env(task_id="task-fractional-cpu", cpu=1.5)
+
+        assert vercel_sdk.create_kwargs[0]["resources"] == {
+            "vcpus": 1,
+            "memory": 2048,
+        }
+        assert "is not a whole number; using default 1 vCPU" in caplog.text
 
     def test_waits_for_running_status(self, vercel_sdk, make_env, monkeypatch):
         pending = _FakeSandbox(status="pending")
@@ -433,7 +448,7 @@ class TestBackgroundProcesses:
             "timeout": 30,
             "task_id": "task-123",
             "persistent_filesystem": True,
-            "resource_config": {"cpu": 1, "memory": 2048, "disk": 51200},
+            "resource_config": {"cpu": 1, "disk": 51200},
         }
 
     def test_recover_background_handle_reattaches_to_existing_sandbox(
@@ -466,7 +481,7 @@ class TestBackgroundProcesses:
                 "timeout": 45,
                 "task_id": "task-restore",
                 "persistent_filesystem": True,
-                "resource_config": {"cpu": 1, "memory": 2048, "disk": 51200},
+                "resource_config": {"cpu": 1, "disk": 51200},
             }
         )
 
@@ -474,6 +489,38 @@ class TestBackgroundProcesses:
         assert env._sandbox is recovered_sandbox
         assert handle.sandbox_id == "sb_reattach"
         assert handle.command_id == "cmd_recovered"
+
+    def test_recover_background_handle_accepts_legacy_resource_config(
+        self, vercel_sdk, vercel_module, monkeypatch
+    ):
+        recovered_sandbox = _FakeSandbox(cwd="/workspace")
+        recovered_sandbox.sandbox.id = "sb_legacy"
+        recovered_sandbox._detached = _FakeCommand("cmd_legacy", exit_code=None, output="booting\n")
+
+        monkeypatch.setattr(
+            sys.modules["vercel.sandbox"].Sandbox,
+            "get",
+            staticmethod(lambda *, sandbox_id: recovered_sandbox),
+            raising=False,
+        )
+
+        env, handle = vercel_module.VercelSandboxEnvironment.recover_background_handle(
+            {
+                "backend": "vercel_sandbox",
+                "sandbox_id": "sb_legacy",
+                "command_id": "cmd_legacy",
+                "runtime": "python3.13",
+                "cwd": "/workspace",
+                "timeout": 45,
+                "task_id": "task-restore",
+                "persistent_filesystem": True,
+                "resource_config": {"cpu": 2, "memory": 4096, "disk": 51200},
+            }
+        )
+
+        assert env._resource_constraints.to_checkpoint() == {"cpu": 2, "disk": 51200}
+        assert env._resource_constraints.to_vercel_resources() == {"vcpus": 2, "memory": 4096}
+        assert handle.command_id == "cmd_legacy"
 
 
 # ---------------------------------------------------------------------------
