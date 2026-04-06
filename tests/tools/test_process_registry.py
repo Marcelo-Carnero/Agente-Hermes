@@ -365,7 +365,7 @@ class TestNativeBackgroundProcesses:
         assert isinstance(session.background_adapter, _EnvOwnedBackgroundAdapter)
         assert session.background_adapter.handle == "cmd_123"
         assert session.pid == 321
-        assert session.output_buffer == "booting\n"
+        assert session.output_buffer.startswith("booting\n")
         assert registry.get(session.id) is session
         env.create_background_process_adapter.assert_called_once_with(
             command="pytest -q",
@@ -443,6 +443,49 @@ class TestNativeBackgroundProcesses:
         assert session.exit_code == -1
         assert "backend unavailable" in session.output_buffer
         assert session.id in registry._finished
+
+    def test_ensure_background_monitor_starts_automatic_poller_for_non_local_sessions(
+        self, registry, monkeypatch
+    ):
+        env = _NativeEnv()
+        env.poll_background_process.side_effect = [
+            DetachedCommandRunningResult(output="booting\nstill running\n"),
+            DetachedCommandExitedResult(exit_code=0, output="booting\ndone\n"),
+        ]
+        monkeypatch.setattr("tools.process_registry.time.sleep", lambda _seconds: None)
+
+        class _ImmediateThread:
+            def __init__(self, *, target, args, **_kwargs):
+                self._target = target
+                self._args = args
+                self.started = False
+
+            def start(self):
+                self.started = True
+                self._target(*self._args)
+
+            def is_alive(self):
+                return False
+
+        created_threads = []
+
+        def _make_thread(*_args, **kwargs):
+            thread = _ImmediateThread(**kwargs)
+            created_threads.append(thread)
+            return thread
+
+        with patch("threading.Thread", side_effect=_make_thread), \
+            patch.object(registry, "_write_checkpoint"):
+            session = registry.spawn_via_env(env, "pytest -q", cwd="/workspace", task_id="task-1")
+            started = registry.ensure_background_monitor(session.id)
+
+        assert started is True
+        assert created_threads
+        assert session.exited is True
+        assert session.exit_code == 0
+        assert "done" in session.output_buffer
+        assert session.id in registry._finished
+        assert env.poll_background_process.call_count == 2
 
 
 class TestShellBackgroundAdapterResults:

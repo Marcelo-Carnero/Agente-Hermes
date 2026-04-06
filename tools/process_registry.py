@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 _IS_WINDOWS = platform.system() == "Windows"
+from tools.background_supervisor import BackgroundSupervisor
 from tools.environments.base import (
     DetachedCommandErrorResult,
     DetachedCommandExitedResult,
@@ -116,6 +117,7 @@ class ProcessRegistry:
         self._running: Dict[str, ProcessSession] = {}
         self._finished: Dict[str, ProcessSession] = {}
         self._lock = threading.Lock()
+        self._background_supervisor = BackgroundSupervisor()
 
         # Side-channel for check_interval watchers (gateway reads after agent run)
         self.pending_watchers: List[Dict[str, Any]] = []
@@ -156,6 +158,13 @@ class ProcessRegistry:
 
         if session.exited:
             self._move_to_finished(session)
+
+    def _handle_background_adapter_failure(self, session: ProcessSession, error: Exception) -> None:
+        session.exited = True
+        session.exit_code = -1
+        with session._lock:
+            session.output_buffer = f"{session.output_buffer}\nBackground poll failed: {error}".strip()
+        self._move_to_finished(session)
 
     # ----- Spawn -----
 
@@ -379,6 +388,7 @@ class ProcessRegistry:
 
     def _move_to_finished(self, session: ProcessSession):
         """Move a session from running to finished."""
+        self._background_supervisor.unregister(session.id)
         with self._lock:
             self._running.pop(session.id, None)
             self._finished[session.id] = session
@@ -391,6 +401,20 @@ class ProcessRegistry:
         with self._lock:
             return self._running.get(session_id) or self._finished.get(session_id)
 
+    def ensure_background_monitor(self, session_id: str) -> bool:
+        """Start detached-session monitoring for watcher-driven non-local sessions."""
+        session = self.get(session_id)
+        if session is None or session.exited or session.background_adapter is None:
+            return False
+
+        self._background_supervisor.monitor_session(
+            session,
+            get_session=self.get,
+            sync_result=self._sync_env_session_result,
+            handle_failure=self._handle_background_adapter_failure,
+        )
+        return True
+
     def poll(self, session_id: str) -> dict:
         """Check status and get new output for a background process."""
         from tools.ansi_strip import strip_ansi
@@ -401,7 +425,7 @@ class ProcessRegistry:
 
         if session.background_adapter and not session.exited:
             try:
-                adapter_result = session.background_adapter.poll(timeout=5)
+                adapter_result = self._background_supervisor.call_adapter(session, "poll", timeout=5)
                 self._sync_env_session_result(session, adapter_result)
             except Exception as e:
                 session.exited = True
@@ -438,7 +462,7 @@ class ProcessRegistry:
 
         if session.background_adapter and not session.exited:
             try:
-                adapter_result = session.background_adapter.poll(timeout=5)
+                adapter_result = self._background_supervisor.call_adapter(session, "poll", timeout=5)
                 self._sync_env_session_result(session, adapter_result)
             except Exception:
                 pass
@@ -502,7 +526,11 @@ class ProcessRegistry:
             if session.background_adapter and not session.exited:
                 try:
                     remaining = max(1, int(deadline - time.monotonic()))
-                    adapter_result = session.background_adapter.wait(timeout=min(5, remaining))
+                    adapter_result = self._background_supervisor.call_adapter(
+                        session,
+                        "wait",
+                        timeout=min(5, remaining),
+                    )
                     self._sync_env_session_result(session, adapter_result)
                 except Exception as e:
                     session.exited = True
@@ -574,7 +602,7 @@ class ProcessRegistry:
                 except (ProcessLookupError, PermissionError):
                     session.process.kill()
             elif session.background_adapter:
-                adapter_result = session.background_adapter.kill(timeout=5)
+                adapter_result = self._background_supervisor.call_adapter(session, "kill", timeout=5)
                 self._sync_env_session_result(session, adapter_result)
             if not session.exited:
                 session.exited = True
@@ -799,6 +827,8 @@ class ProcessRegistry:
                     )
                     with self._lock:
                         self._running[session.id] = session
+                    if session.watcher_interval > 0:
+                        self.ensure_background_monitor(session.id)
                     recovered += 1
                     logger.info(
                         "Recovered background process from backend checkpoint: %s (%s)",

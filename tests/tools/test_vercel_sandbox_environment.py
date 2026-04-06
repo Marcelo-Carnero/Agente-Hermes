@@ -429,6 +429,44 @@ class TestBackgroundProcesses:
         assert isinstance(kill_result, DetachedCommandKilledResult)
         assert running.kill_calls == 1
 
+    def test_poll_background_process_refreshes_sandbox_timeout(self, env, vercel_sdk):
+        running = _FakeCommand("cmd_bg", exit_code=None, output="booting\n")
+        vercel_sdk.current._detached = running
+
+        handle = env.spawn_background_process("python server.py", cwd="/srv").handle
+        vercel_sdk.current.sandbox.timeout = 1000
+        extend_call_count = len(vercel_sdk.current.extend_timeout_calls)
+        refresh_call_count = vercel_sdk.current.refresh_calls
+
+        result = env.poll_background_process(handle, timeout=45)
+
+        assert isinstance(result, DetachedCommandRunningResult)
+        assert vercel_sdk.current.refresh_calls == refresh_call_count + 1
+        assert len(vercel_sdk.current.extend_timeout_calls) == extend_call_count + 1
+
+    def test_wait_background_process_refreshes_sandbox_timeout_while_running(
+        self, env, vercel_sdk, monkeypatch
+    ):
+        running = _FakeCommand("cmd_bg", exit_code=None, output="booting\n")
+        vercel_sdk.current._detached = running
+
+        handle = env.spawn_background_process("python server.py", cwd="/srv").handle
+        vercel_sdk.current.sandbox.timeout = 1000
+        extend_call_count = len(vercel_sdk.current.extend_timeout_calls)
+        refresh_call_count = vercel_sdk.current.refresh_calls
+
+        def _sleep(_seconds):
+            running.cmd.exit_code = 0
+            running._output = "booting\ndone\n"
+
+        monkeypatch.setattr("tools.environments.vercel_sandbox.time.sleep", _sleep)
+
+        result = env.wait_background_process(handle, timeout=1)
+
+        assert isinstance(result, DetachedCommandExitedResult)
+        assert vercel_sdk.current.refresh_calls >= refresh_call_count + 2
+        assert len(vercel_sdk.current.extend_timeout_calls) >= extend_call_count + 1
+
     def test_background_handle_includes_sandbox_and_command_identity(self, env, vercel_sdk):
         running = _FakeCommand("cmd_bg", exit_code=None, output="booting\n")
         vercel_sdk.current._detached = running

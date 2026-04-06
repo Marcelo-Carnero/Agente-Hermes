@@ -468,8 +468,9 @@ class VercelSandboxEnvironment(BaseEnvironment):
     def poll_background_process(
         self, handle: VercelBackgroundHandle, *, timeout: int = 5
     ) -> DetachedCommandRunningResult | DetachedCommandExitedResult:
-        del timeout
-        current = self._sandbox.get_command(handle.command.cmd_id)
+        with self._lock:
+            self._refresh_background_observation(timeout)
+            current = self._sandbox.get_command(handle.command.cmd_id)
         exit_code = current.cmd.exit_code
         output = current.output()
         if exit_code is None:
@@ -718,6 +719,13 @@ class VercelSandboxEnvironment(BaseEnvironment):
         if desired_ms <= current_ms:
             return
         self._sandbox.extend_timeout(desired_ms - current_ms)
+
+    def _refresh_background_observation(self, timeout_seconds: int) -> None:
+        if self._sandbox is None:
+            raise RuntimeError("Vercel background observation requires an attached sandbox")
+        self._sandbox.refresh()
+        self._wait_for_running()
+        self._ensure_timeout_budget(max(timeout_seconds, self.timeout))
 
     def _resolve_cwd(self, cwd: str) -> str:
         effective_cwd = cwd or self.cwd or self._sandbox.sandbox.cwd

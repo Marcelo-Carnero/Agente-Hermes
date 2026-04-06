@@ -1260,6 +1260,7 @@ def terminal_tool(
                     proc_session.watcher_chat_id = watcher_chat_id
                     proc_session.watcher_thread_id = watcher_thread_id
                     proc_session.watcher_interval = effective_interval
+                    process_registry.ensure_background_monitor(proc_session.id)
 
                     process_registry.pending_watchers.append({
                         "session_id": proc_session.id,
