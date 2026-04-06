@@ -50,7 +50,6 @@ from tools.environments.base import (
 )
 from tools.environments.local import _find_shell, _sanitize_subprocess_env
 from tools.background_process_adapters import (
-    create_background_process_adapter,
     recover_background_process_adapter,
 )
 
@@ -303,8 +302,7 @@ class ProcessRegistry:
             env_ref=env,
         )
 
-        session.background_adapter = create_background_process_adapter(
-            env=env,
+        session.background_adapter = env.create_background_process_adapter(
             command=command,
             session_id=session.id,
             cwd=cwd,

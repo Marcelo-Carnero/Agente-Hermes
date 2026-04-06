@@ -33,51 +33,6 @@ class BackgroundProcessAdapter(Protocol):
 
 
 @dataclass
-class NativeEnvironmentBackgroundAdapter:
-    """Adapter for backends that expose native detached-process hooks."""
-
-    env: Any
-    command: str
-    cwd: str
-    handle: Any = None
-
-    def spawn(self, timeout: int) -> DetachedCommandResult:
-        try:
-            result = self.env.spawn_background_process(self.command, cwd=self.cwd, timeout=timeout)
-            self.handle = result.handle
-            if self.handle is None:
-                return DetachedCommandErrorResult(
-                    error="Native background spawn did not return a handle",
-                )
-            return result
-        except Exception as exc:
-            return DetachedCommandErrorResult(error=f"Native background spawn failed: {exc}")
-
-    def poll(self, timeout: int) -> DetachedCommandResult:
-        try:
-            return self.env.poll_background_process(self.handle, timeout=timeout)
-        except Exception as exc:
-            return DetachedCommandErrorResult(error=f"Native background poll failed: {exc}")
-
-    def wait(self, timeout: int) -> DetachedCommandResult:
-        try:
-            return self.env.wait_background_process(self.handle, timeout=timeout)
-        except Exception as exc:
-            return DetachedCommandErrorResult(error=f"Native background wait failed: {exc}")
-
-    def kill(self, timeout: int) -> DetachedCommandResult:
-        try:
-            return self.env.kill_background_process(self.handle, timeout=timeout)
-        except Exception as exc:
-            return DetachedCommandErrorResult(error=f"Native background kill failed: {exc}")
-
-    def checkpoint_data(self) -> dict | None:
-        serialize = getattr(self.env, "serialize_background_handle", None)
-        if not callable(serialize) or self.handle is None:
-            return None
-        return serialize(self.handle)
-
-
 @dataclass
 class ShellEnvironmentBackgroundAdapter:
     """Adapter for the existing PID/log-file shell emulation path."""
@@ -171,36 +126,11 @@ class ShellEnvironmentBackgroundAdapter:
                 return int(line)
         return None
 
-
-def create_background_process_adapter(
-    env: Any,
-    command: str,
-    session_id: str,
-    cwd: Optional[str],
-) -> BackgroundProcessAdapter:
-    """Build the environment adapter used for detached background sessions."""
-    required = (
-        "spawn_background_process",
-        "poll_background_process",
-        "wait_background_process",
-        "kill_background_process",
-    )
-    if all(callable(getattr(env, name, None)) for name in required):
-        return NativeEnvironmentBackgroundAdapter(env=env, command=command, cwd=cwd or "")
-    return ShellEnvironmentBackgroundAdapter(env=env, command=command, session_id=session_id)
-
-
-def recover_background_process_adapter(checkpoint: dict) -> NativeEnvironmentBackgroundAdapter:
-    """Recover a native background adapter from checkpoint metadata."""
+def recover_background_process_adapter(checkpoint: dict) -> BackgroundProcessAdapter:
+    """Recover an environment-owned background adapter from checkpoint metadata."""
     backend = checkpoint.get("backend")
     if backend == "vercel_sandbox":
         from tools.environments.vercel_sandbox import VercelSandboxEnvironment
 
-        env, handle = VercelSandboxEnvironment.recover_background_handle(checkpoint)
-        return NativeEnvironmentBackgroundAdapter(
-            env=env,
-            command=checkpoint.get("command", "unknown"),
-            cwd=checkpoint.get("cwd", ""),
-            handle=handle,
-        )
+        return VercelSandboxEnvironment.recover_background_process_adapter(checkpoint)
     raise ValueError(f"Unsupported native background checkpoint backend: {backend}")

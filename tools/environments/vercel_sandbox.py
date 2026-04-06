@@ -22,8 +22,10 @@ from hermes_constants import get_hermes_home
 from tools.credential_files import get_credential_file_mounts, iter_skills_files
 from tools.environments.base import (
     BaseEnvironment,
+    DetachedCommandErrorResult,
     DetachedCommandExitedResult,
     DetachedCommandKilledResult,
+    DetachedCommandResult,
     DetachedCommandRunningResult,
     DetachedCommandSpawnResult,
 )
@@ -195,6 +197,57 @@ class VercelBackgroundHandle:
 
 
 @dataclass
+class VercelBackgroundProcessAdapter:
+    """Vercel-owned adapter mapping native detached commands to Hermes' protocol."""
+
+    env: "VercelSandboxEnvironment"
+    command: str
+    cwd: str
+    handle: VercelBackgroundHandle | None = None
+
+    def spawn(self, timeout: int) -> DetachedCommandResult:
+        try:
+            result = self.env.spawn_background_process(self.command, cwd=self.cwd, timeout=timeout)
+            self.handle = result.handle
+            if self.handle is None:
+                return DetachedCommandErrorResult(
+                    error="Vercel background spawn did not return a handle",
+                )
+            return result
+        except Exception as exc:
+            return DetachedCommandErrorResult(error=f"Vercel background spawn failed: {exc}")
+
+    def poll(self, timeout: int) -> DetachedCommandResult:
+        try:
+            if self.handle is None:
+                raise ValueError("Vercel background adapter is missing a handle")
+            return self.env.poll_background_process(self.handle, timeout=timeout)
+        except Exception as exc:
+            return DetachedCommandErrorResult(error=f"Vercel background poll failed: {exc}")
+
+    def wait(self, timeout: int) -> DetachedCommandResult:
+        try:
+            if self.handle is None:
+                raise ValueError("Vercel background adapter is missing a handle")
+            return self.env.wait_background_process(self.handle, timeout=timeout)
+        except Exception as exc:
+            return DetachedCommandErrorResult(error=f"Vercel background wait failed: {exc}")
+
+    def kill(self, timeout: int) -> DetachedCommandResult:
+        try:
+            if self.handle is None:
+                raise ValueError("Vercel background adapter is missing a handle")
+            return self.env.kill_background_process(self.handle, timeout=timeout)
+        except Exception as exc:
+            return DetachedCommandErrorResult(error=f"Vercel background kill failed: {exc}")
+
+    def checkpoint_data(self) -> dict[str, Any] | None:
+        if self.handle is None:
+            return None
+        return self.env.serialize_background_handle(self.handle)
+
+
+@dataclass
 class _VercelExecHandle:
     """Foreground execution state tracked by the main Hermes poll loop."""
 
@@ -209,6 +262,33 @@ class VercelSandboxEnvironment(BaseEnvironment):
     _status_poll_seconds = 0.25
     _sandbox_timeout_floor_seconds = 900
     _sandbox_timeout_grace_seconds = 60
+
+    def create_background_process_adapter(
+        self,
+        *,
+        command: str,
+        session_id: str,
+        cwd: str | None,
+    ) -> VercelBackgroundProcessAdapter:
+        del session_id
+        return VercelBackgroundProcessAdapter(
+            env=self,
+            command=command,
+            cwd=cwd or "",
+        )
+
+    @classmethod
+    def recover_background_process_adapter(
+        cls,
+        checkpoint: dict[str, Any],
+    ) -> VercelBackgroundProcessAdapter:
+        env, handle = cls.recover_background_handle(checkpoint)
+        return VercelBackgroundProcessAdapter(
+            env=env,
+            command=checkpoint.get("command", "unknown"),
+            cwd=checkpoint.get("cwd", ""),
+            handle=handle,
+        )
 
     def __init__(
         self,

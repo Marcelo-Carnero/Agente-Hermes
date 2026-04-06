@@ -458,6 +458,18 @@ class TestBackgroundProcesses:
             "resource_config": {"cpu": 1, "disk": 51200},
         }
 
+    def test_create_background_process_adapter_returns_vercel_direct_adapter(self, env):
+        adapter = env.create_background_process_adapter(
+            command="python server.py",
+            session_id="proc_123",
+            cwd="/srv",
+        )
+
+        assert adapter.__class__.__name__ == "VercelBackgroundProcessAdapter"
+        assert adapter.env is env
+        assert adapter.command == "python server.py"
+        assert adapter.cwd == "/srv"
+
     def test_recover_background_handle_reattaches_to_existing_sandbox(
         self, vercel_sdk, vercel_module, monkeypatch
     ):
@@ -496,6 +508,39 @@ class TestBackgroundProcesses:
         assert env._sandbox is recovered_sandbox
         assert handle.sandbox_id == "sb_reattach"
         assert handle.command_id == "cmd_recovered"
+
+    def test_recover_background_process_adapter_returns_vercel_direct_adapter(
+        self, vercel_sdk, vercel_module, monkeypatch
+    ):
+        recovered_sandbox = _FakeSandbox(cwd="/workspace")
+        recovered_sandbox.sandbox.id = "sb_reattach"
+        recovered_sandbox._detached = _FakeCommand("cmd_recovered", exit_code=None, output="booting\n")
+
+        monkeypatch.setattr(
+            sys.modules["vercel.sandbox"].Sandbox,
+            "get",
+            staticmethod(lambda *, sandbox_id: recovered_sandbox),
+            raising=False,
+        )
+
+        adapter = vercel_module.VercelSandboxEnvironment.recover_background_process_adapter(
+            {
+                "backend": "vercel_sandbox",
+                "sandbox_id": "sb_reattach",
+                "command_id": "cmd_recovered",
+                "command": "python server.py",
+                "runtime": "python3.13",
+                "cwd": "/workspace",
+                "timeout": 45,
+                "task_id": "task-restore",
+                "persistent_filesystem": True,
+                "resource_config": {"cpu": 1, "disk": 51200},
+            }
+        )
+
+        assert adapter.__class__.__name__ == "VercelBackgroundProcessAdapter"
+        assert adapter.env._sandbox is recovered_sandbox
+        assert adapter.handle.command_id == "cmd_recovered"
 
     def test_recover_background_handle_accepts_legacy_resource_config(
         self, vercel_sdk, vercel_module, monkeypatch

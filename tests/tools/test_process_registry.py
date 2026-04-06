@@ -16,7 +16,6 @@ from tools.environments.base import (
 )
 from tools.environments.local import _HERMES_PROVIDER_ENV_FORCE_PREFIX
 from tools.background_process_adapters import (
-    NativeEnvironmentBackgroundAdapter,
     ShellEnvironmentBackgroundAdapter,
 )
 from tools.process_registry import (
@@ -307,20 +306,59 @@ class _NativeEnv:
             "persistent_filesystem": True,
             "resource_config": {"cpu": 1, "disk": 51200},
         })
+        self.create_background_process_adapter = MagicMock(
+            side_effect=lambda *, command, session_id, cwd: _EnvOwnedBackgroundAdapter(
+                env=self,
+                command=command,
+                cwd=cwd or "",
+            )
+        )
+
+
+class _EnvOwnedBackgroundAdapter:
+    def __init__(self, *, env, command, cwd, handle=None):
+        self.env = env
+        self.command = command
+        self.cwd = cwd
+        self.handle = handle
+
+    def spawn(self, timeout):
+        result = self.env.spawn_background_process(self.command, cwd=self.cwd, timeout=timeout)
+        self.handle = result.handle
+        return result
+
+    def poll(self, timeout):
+        return self.env.poll_background_process(self.handle, timeout=timeout)
+
+    def wait(self, timeout):
+        return self.env.wait_background_process(self.handle, timeout=timeout)
+
+    def kill(self, timeout):
+        return self.env.kill_background_process(self.handle, timeout=timeout)
+
+    def checkpoint_data(self):
+        if self.handle is None:
+            return None
+        return self.env.serialize_background_handle(self.handle)
 
 
 class TestNativeBackgroundProcesses:
-    def test_spawn_via_env_uses_native_hooks_when_available(self, registry):
+    def test_spawn_via_env_uses_environment_owned_adapter(self, registry):
         env = _NativeEnv()
 
         with patch.object(registry, "_write_checkpoint"):
             session = registry.spawn_via_env(env, "pytest -q", cwd="/workspace", task_id="task-1")
 
-        assert isinstance(session.background_adapter, NativeEnvironmentBackgroundAdapter)
+        assert isinstance(session.background_adapter, _EnvOwnedBackgroundAdapter)
         assert session.background_adapter.handle == "cmd_123"
         assert session.pid == 321
         assert session.output_buffer == "booting\n"
         assert registry.get(session.id) is session
+        env.create_background_process_adapter.assert_called_once_with(
+            command="pytest -q",
+            session_id=session.id,
+            cwd="/workspace",
+        )
         env.spawn_background_process.assert_called_once_with("pytest -q", cwd="/workspace", timeout=10)
         env.execute.assert_not_called()
 
@@ -328,7 +366,12 @@ class TestNativeBackgroundProcesses:
         env = _NativeEnv()
         session = _make_session(output="old")
         session.env_ref = env
-        session.background_adapter = NativeEnvironmentBackgroundAdapter(env=env, command="pytest -q", cwd="/workspace", handle="cmd_123")
+        session.background_adapter = _EnvOwnedBackgroundAdapter(
+            env=env,
+            command="pytest -q",
+            cwd="/workspace",
+            handle="cmd_123",
+        )
         registry._running[session.id] = session
 
         result = registry.poll(session.id)
@@ -341,7 +384,12 @@ class TestNativeBackgroundProcesses:
         env = _NativeEnv()
         session = _make_session(output="old")
         session.env_ref = env
-        session.background_adapter = NativeEnvironmentBackgroundAdapter(env=env, command="pytest -q", cwd="/workspace", handle="cmd_123")
+        session.background_adapter = _EnvOwnedBackgroundAdapter(
+            env=env,
+            command="pytest -q",
+            cwd="/workspace",
+            handle="cmd_123",
+        )
         registry._running[session.id] = session
 
         result = registry.wait(session.id, timeout=2)
@@ -356,7 +404,12 @@ class TestNativeBackgroundProcesses:
         env = _NativeEnv()
         session = _make_session()
         session.env_ref = env
-        session.background_adapter = NativeEnvironmentBackgroundAdapter(env=env, command="pytest -q", cwd="/workspace", handle="cmd_123")
+        session.background_adapter = _EnvOwnedBackgroundAdapter(
+            env=env,
+            command="pytest -q",
+            cwd="/workspace",
+            handle="cmd_123",
+        )
         registry._running[session.id] = session
 
         result = registry.kill_process(session.id)
@@ -436,6 +489,13 @@ class TestShellBackgroundAdapterResults:
             def __init__(self):
                 self.execute = MagicMock(return_value={"output": "4321\n", "returncode": 0})
 
+            def create_background_process_adapter(self, *, command, session_id, cwd):
+                return ShellEnvironmentBackgroundAdapter(
+                    env=self,
+                    command=command,
+                    session_id=session_id,
+                )
+
         env = _FallbackEnv()
         fake_thread = MagicMock()
 
@@ -502,7 +562,7 @@ class TestCheckpoint:
             env = _NativeEnv()
             session = _make_session()
             session.env_ref = env
-            session.background_adapter = NativeEnvironmentBackgroundAdapter(
+            session.background_adapter = _EnvOwnedBackgroundAdapter(
                 env=env,
                 command="pytest -q",
                 cwd="/workspace",
@@ -578,7 +638,7 @@ class TestCheckpoint:
                 "resource_config": {"cpu": 1, "disk": 51200},
             },
         }]))
-        recovered_adapter = NativeEnvironmentBackgroundAdapter(
+        recovered_adapter = _EnvOwnedBackgroundAdapter(
             env=MagicMock(),
             command="python server.py",
             cwd="/workspace",

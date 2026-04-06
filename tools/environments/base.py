@@ -110,6 +110,29 @@ class BaseEnvironment(ABC):
         """Alias for cleanup (compat with older callers)."""
         self.cleanup()
 
+    def create_background_process_adapter(
+        self,
+        *,
+        command: str,
+        session_id: str,
+        cwd: str | None,
+    ) -> "BackgroundProcessAdapter":
+        """Build the detached-process adapter for this environment backend."""
+        from tools.background_process_adapters import ShellEnvironmentBackgroundAdapter
+
+        return ShellEnvironmentBackgroundAdapter(
+            env=self,
+            command=command,
+            session_id=session_id,
+        )
+
+    @classmethod
+    def recover_background_process_adapter(cls, checkpoint: dict[str, Any]) -> "BackgroundProcessAdapter":
+        """Recover a detached-process adapter from checkpoint metadata."""
+        raise ValueError(
+            f"Background-process recovery is not supported for backend {cls.__name__}"
+        )
+
     def __del__(self):
         try:
             self.cleanup()
