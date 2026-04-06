@@ -127,8 +127,11 @@ class BaseEnvironment(ABC):
         )
 
     @classmethod
-    def recover_background_process_adapter(cls, checkpoint: dict[str, Any]) -> "BackgroundProcessAdapter":
-        """Recover a detached-process adapter from checkpoint metadata."""
+    def recover_background_session(
+        cls,
+        checkpoint: dict[str, Any],
+    ) -> tuple["BaseEnvironment", "BackgroundProcessAdapter"]:
+        """Recover a background-process environment/adapter pair from checkpoint metadata."""
         raise ValueError(
             f"Background-process recovery is not supported for backend {cls.__name__}"
         )

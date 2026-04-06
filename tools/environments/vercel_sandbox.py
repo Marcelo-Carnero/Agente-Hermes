@@ -2,7 +2,8 @@
 
 Uses Vercel's sync sandbox client as a Hermes terminal backend. Commands run
 through ``sh -lc`` so file tools keep working through shell semantics. The
-backend also exposes native detached-process hooks for ``process_registry``.
+backend owns native detached-process adapters for ``process_registry`` spawn
+and checkpoint recovery.
 """
 
 from __future__ import annotations
@@ -247,15 +248,6 @@ class VercelBackgroundProcessAdapter:
         return self.env.serialize_background_handle(self.handle)
 
 
-@dataclass
-class _VercelExecHandle:
-    """Foreground execution state tracked by the main Hermes poll loop."""
-
-    thread: threading.Thread
-    result_holder: dict[str, Any]
-    command_holder: dict[str, Any]
-
-
 class VercelSandboxEnvironment(BaseEnvironment):
     """Hermes terminal backend backed by a Vercel sandbox."""
 
@@ -278,17 +270,21 @@ class VercelSandboxEnvironment(BaseEnvironment):
         )
 
     @classmethod
-    def recover_background_process_adapter(
+    def recover_background_session(
         cls,
         checkpoint: dict[str, Any],
-    ) -> VercelBackgroundProcessAdapter:
+    ) -> tuple["VercelSandboxEnvironment", VercelBackgroundProcessAdapter]:
+        if checkpoint.get("backend") != "vercel_sandbox":
+            raise ValueError("Checkpoint does not belong to Vercel Sandbox")
+
         env, handle = cls.recover_background_handle(checkpoint)
-        return VercelBackgroundProcessAdapter(
+        adapter = VercelBackgroundProcessAdapter(
             env=env,
             command=checkpoint.get("command", "unknown"),
             cwd=checkpoint.get("cwd", ""),
             handle=handle,
         )
+        return env, adapter
 
     def __init__(
         self,

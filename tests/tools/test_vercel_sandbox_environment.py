@@ -509,7 +509,7 @@ class TestBackgroundProcesses:
         assert handle.sandbox_id == "sb_reattach"
         assert handle.command_id == "cmd_recovered"
 
-    def test_recover_background_process_adapter_returns_vercel_direct_adapter(
+    def test_recover_background_session_returns_matching_env_and_adapter(
         self, vercel_sdk, vercel_module, monkeypatch
     ):
         recovered_sandbox = _FakeSandbox(cwd="/workspace")
@@ -523,7 +523,7 @@ class TestBackgroundProcesses:
             raising=False,
         )
 
-        adapter = vercel_module.VercelSandboxEnvironment.recover_background_process_adapter(
+        env, adapter = vercel_module.VercelSandboxEnvironment.recover_background_session(
             {
                 "backend": "vercel_sandbox",
                 "sandbox_id": "sb_reattach",
@@ -539,7 +539,8 @@ class TestBackgroundProcesses:
         )
 
         assert adapter.__class__.__name__ == "VercelBackgroundProcessAdapter"
-        assert adapter.env._sandbox is recovered_sandbox
+        assert env._sandbox is recovered_sandbox
+        assert adapter.env is env
         assert adapter.handle.command_id == "cmd_recovered"
 
     def test_recover_background_handle_accepts_legacy_resource_config(

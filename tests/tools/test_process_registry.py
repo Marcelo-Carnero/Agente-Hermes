@@ -508,6 +508,21 @@ class TestShellBackgroundAdapterResults:
         env.execute.assert_called_once()
         assert "nohup bash -c" in env.execute.call_args.args[0]
 
+    def test_native_recovery_uses_vercel_recovery_contract(self, monkeypatch):
+        recover_mock = MagicMock(return_value=("env", {"owner": "VercelSandboxEnvironment"}))
+        fake_backend = type("FakeBackend", (), {"recover_background_session": recover_mock})
+        monkeypatch.setattr(
+            "tools.environments.vercel_sandbox.VercelSandboxEnvironment",
+            fake_backend,
+        )
+
+        checkpoint = {"backend": "vercel_sandbox", "command_id": "cmd_123"}
+        env, adapter = fake_backend.recover_background_session(checkpoint)
+
+        assert env == "env"
+        assert adapter == {"owner": "VercelSandboxEnvironment"}
+        recover_mock.assert_called_once_with(checkpoint)
+
 
 # =========================================================================
 # Checkpoint
@@ -644,10 +659,11 @@ class TestCheckpoint:
             cwd="/workspace",
             handle="cmd_123",
         )
+        recovered_env = recovered_adapter.env
         with patch("tools.process_registry.CHECKPOINT_PATH", checkpoint), \
             patch(
-                "tools.process_registry.recover_background_process_adapter",
-                return_value=recovered_adapter,
+                "tools.environments.vercel_sandbox.VercelSandboxEnvironment.recover_background_session",
+                return_value=(recovered_env, recovered_adapter),
             ) as recover_mock:
             recovered = registry.recover_from_checkpoint()
 
@@ -656,8 +672,31 @@ class TestCheckpoint:
         session = registry.get("proc_native")
         assert session is not None
         assert session.background_adapter is recovered_adapter
-        assert session.env_ref is recovered_adapter.env
+        assert session.env_ref is recovered_env
         assert len(registry.pending_watchers) == 1
+
+    def test_recover_native_background_process_falls_back_to_pid_recovery(self, registry, tmp_path):
+        checkpoint = tmp_path / "procs.json"
+        checkpoint.write_text(json.dumps([{
+            "session_id": "proc_native_fallback",
+            "command": "sleep 999",
+            "pid": os.getpid(),
+            "task_id": "task-1",
+            "background_checkpoint": {
+                "backend": "unsupported_backend",
+            },
+        }]))
+
+        with patch("tools.process_registry.CHECKPOINT_PATH", checkpoint), \
+            patch("tools.process_registry.logger") as logger_mock:
+            recovered = registry.recover_from_checkpoint()
+
+        assert recovered == 1
+        session = registry.get("proc_native_fallback")
+        assert session is not None
+        assert session.detached is True
+        assert session.background_adapter is None
+        logger_mock.warning.assert_called_once()
 
 
 # =========================================================================

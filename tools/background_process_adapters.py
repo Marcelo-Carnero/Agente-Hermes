@@ -31,8 +31,6 @@ class BackgroundProcessAdapter(Protocol):
     def kill(self, timeout: int) -> DetachedCommandResult:
         """Terminate the detached process and return final status/output."""
 
-
-@dataclass
 @dataclass
 class ShellEnvironmentBackgroundAdapter:
     """Adapter for the existing PID/log-file shell emulation path."""
@@ -125,12 +123,3 @@ class ShellEnvironmentBackgroundAdapter:
             if line.isdigit():
                 return int(line)
         return None
-
-def recover_background_process_adapter(checkpoint: dict) -> BackgroundProcessAdapter:
-    """Recover an environment-owned background adapter from checkpoint metadata."""
-    backend = checkpoint.get("backend")
-    if backend == "vercel_sandbox":
-        from tools.environments.vercel_sandbox import VercelSandboxEnvironment
-
-        return VercelSandboxEnvironment.recover_background_process_adapter(checkpoint)
-    raise ValueError(f"Unsupported native background checkpoint backend: {backend}")

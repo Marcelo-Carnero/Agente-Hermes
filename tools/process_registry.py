@@ -49,9 +49,7 @@ from tools.environments.base import (
     DetachedCommandResult,
 )
 from tools.environments.local import _find_shell, _sanitize_subprocess_env
-from tools.background_process_adapters import (
-    recover_background_process_adapter,
-)
+from tools.environments.local import LocalEnvironment
 
 from hermes_cli.config import get_hermes_home
 
@@ -284,13 +282,9 @@ class ProcessRegistry:
         """
         Spawn a background process through a non-local environment backend.
 
-        For Docker/Singularity/Modal/Daytona/SSH: runs the command inside the sandbox
-        using the environment's execute() interface. We wrap the command to
-        capture the in-sandbox PID and redirect output to a log file inside
-        the sandbox, then poll the log via subsequent execute() calls.
-
-        This is less capable than local spawn (no live stdout pipe, no stdin),
-        but it ensures the command runs in the correct sandbox context.
+        The environment owns detached-process adapter selection. Backends can
+        return native adapters with checkpoint-aware recovery metadata or fall
+        back to the shell-emulation adapter that wraps execute().
         """
         session = ProcessSession(
             id=f"proc_{uuid.uuid4().hex[:12]}",
@@ -757,14 +751,43 @@ class ProcessRegistry:
             background_checkpoint = entry.get("background_checkpoint")
             if background_checkpoint:
                 try:
-                    adapter = recover_background_process_adapter(background_checkpoint)
+                    backend = background_checkpoint.get("backend")
+                    if not backend:
+                        raise ValueError("Native background checkpoint is missing backend")
+
+                    from tools.environments.daytona import DaytonaEnvironment
+                    from tools.environments.docker import DockerEnvironment
+                    from tools.environments.managed_modal import ManagedModalEnvironment
+                    from tools.environments.modal import ModalEnvironment
+                    from tools.environments.singularity import SingularityEnvironment
+                    from tools.environments.ssh import SSHEnvironment
+                    from tools.environments.vercel_sandbox import VercelSandboxEnvironment
+
+                    env_cls_by_backend = {
+                        "local": LocalEnvironment,
+                        "docker": DockerEnvironment,
+                        "singularity": SingularityEnvironment,
+                        "ssh": SSHEnvironment,
+                        "modal": ModalEnvironment,
+                        "managed_modal": ManagedModalEnvironment,
+                        "daytona": DaytonaEnvironment,
+                        "vercel_sandbox": VercelSandboxEnvironment,
+                    }
+                    env_cls = env_cls_by_backend.get(backend)
+                    if env_cls is None:
+                        raise ValueError(
+                            f"Unsupported native background checkpoint backend: {backend}"
+                        )
+
+                    env, adapter = env_cls.recover_background_session(background_checkpoint)
+
                     session = ProcessSession(
                         id=entry["session_id"],
                         command=entry.get("command", "unknown"),
                         task_id=entry.get("task_id", ""),
                         session_key=entry.get("session_key", ""),
                         pid=entry.get("pid"),
-                        env_ref=adapter.env,
+                        env_ref=env,
                         cwd=entry.get("cwd"),
                         started_at=entry.get("started_at", time.time()),
                         watcher_platform=entry.get("watcher_platform", ""),
@@ -792,8 +815,21 @@ class ProcessRegistry:
                         })
                     continue
                 except Exception as exc:
+                    # Fall back to the legacy pid-only recovery path below. This
+                    # preserves main-branch behavior for non-local backends that
+                    # cannot yet reconstruct a backend-owned adapter after restart.
+                    #
+                    # To get Vercel-like recovery here, a backend needs:
+                    # 1. create_background_process_adapter() at spawn time,
+                    # 2. checkpoint_data() with durable backend identity, and
+                    # 3. recover_background_session() that reattaches and
+                    #    returns the matching environment/adapter pair.
+                    #
+                    # Until a backend implements that contract, Hermes can only
+                    # attempt best-effort detached recovery from a stored pid.
                     logger.warning(
-                        "Failed to recover native background process %s: %s",
+                        "Failed to recover native background process %s: %s; "
+                        "falling back to pid-only detached recovery",
                         entry.get("session_id", "unknown"),
                         exc,
                     )
