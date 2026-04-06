@@ -106,6 +106,19 @@ class TestVercelBasic:
         finally:
             cleanup_vm(task_id)
 
+    def test_foreground_nonzero_exit_propagates(self):
+        task_id = _make_task_id("vercel_live_nonzero")
+        command = (
+            "python3 -c \"import sys; "
+            "print('about-to-fail'); sys.stdout.flush(); sys.exit(42)\""
+        )
+        try:
+            result = _run_terminal(command, task_id, timeout=120)
+            assert result["exit_code"] == 42, result
+            assert "about-to-fail" in result["output"]
+        finally:
+            cleanup_vm(task_id)
+
 
 class TestVercelBackgroundProcesses:
     def test_background_process_lifecycle(self):
@@ -187,3 +200,30 @@ class TestVercelBackgroundProcesses:
                 process_registry.kill_process(session_id)
             _restore_registry_state(original_state)
             cleanup_vm(task_id)
+
+
+class TestVercelIsolation:
+    def test_different_task_ids_are_isolated(self):
+        task_a = _make_task_id("vercel_live_iso_a")
+        task_b = _make_task_id("vercel_live_iso_b")
+        marker_path = "/tmp/hermes_vercel_isolated.txt"
+        marker = uuid.uuid4().hex
+        try:
+            write_result = _run_terminal(
+                f"printf '{marker}' > {marker_path}",
+                task_a,
+                timeout=120,
+            )
+            assert write_result["exit_code"] == 0, write_result
+
+            read_result = _run_terminal(
+                f"cat {marker_path} 2>&1 || echo NOT_FOUND",
+                task_b,
+                timeout=120,
+            )
+            assert read_result["exit_code"] == 0, read_result
+            assert "NOT_FOUND" in read_result["output"] or "No such file" in read_result["output"]
+            assert marker not in read_result["output"]
+        finally:
+            cleanup_vm(task_a)
+            cleanup_vm(task_b)
