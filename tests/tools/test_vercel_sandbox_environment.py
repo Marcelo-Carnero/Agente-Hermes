@@ -444,10 +444,11 @@ class TestBackgroundProcesses:
         vercel_sdk.current._detached = running
         handle = env.spawn_background_process("python server.py", cwd="/srv").handle
 
-        checkpoint = env.serialize_background_handle(handle)
+        checkpoint = env.serialize_background_handle(handle, command="python server.py")
 
-        assert checkpoint == {
+        assert checkpoint.to_json() == {
             "backend": "vercel_sandbox",
+            "command": "python server.py",
             "sandbox_id": "sb_123",
             "command_id": "cmd_bg",
             "runtime": "node22",
@@ -455,7 +456,7 @@ class TestBackgroundProcesses:
             "timeout": 30,
             "task_id": "task-123",
             "persistent_filesystem": True,
-            "resource_config": {"cpu": 1, "disk": 51200},
+            "resource_constraints": {"cpu": 1, "disk": 51200},
         }
 
     def test_create_background_process_adapter_returns_vercel_direct_adapter(self, env):
@@ -491,17 +492,20 @@ class TestBackgroundProcesses:
         )
 
         env, handle = vercel_module.VercelSandboxEnvironment.recover_background_handle(
-            {
-                "backend": "vercel_sandbox",
-                "sandbox_id": "sb_reattach",
-                "command_id": "cmd_recovered",
-                "runtime": "python3.13",
-                "cwd": "/workspace",
-                "timeout": 45,
-                "task_id": "task-restore",
-                "persistent_filesystem": True,
-                "resource_config": {"cpu": 1, "disk": 51200},
-            }
+            vercel_module.VercelBackgroundCheckpoint.from_json(
+                {
+                    "backend": "vercel_sandbox",
+                    "command": "python server.py",
+                    "sandbox_id": "sb_reattach",
+                    "command_id": "cmd_recovered",
+                    "runtime": "python3.13",
+                    "cwd": "/workspace",
+                    "timeout": 45,
+                    "task_id": "task-restore",
+                    "persistent_filesystem": True,
+                    "resource_constraints": {"cpu": 1, "disk": 51200},
+                }
+            )
         )
 
         assert sandbox_get_calls == ["sb_reattach"]
@@ -524,18 +528,20 @@ class TestBackgroundProcesses:
         )
 
         env, adapter = vercel_module.VercelSandboxEnvironment.recover_background_session(
-            {
-                "backend": "vercel_sandbox",
-                "sandbox_id": "sb_reattach",
-                "command_id": "cmd_recovered",
-                "command": "python server.py",
-                "runtime": "python3.13",
-                "cwd": "/workspace",
-                "timeout": 45,
-                "task_id": "task-restore",
-                "persistent_filesystem": True,
-                "resource_config": {"cpu": 1, "disk": 51200},
-            }
+            vercel_module.VercelBackgroundCheckpoint.from_json(
+                {
+                    "backend": "vercel_sandbox",
+                    "command": "python server.py",
+                    "sandbox_id": "sb_reattach",
+                    "command_id": "cmd_recovered",
+                    "runtime": "python3.13",
+                    "cwd": "/workspace",
+                    "timeout": 45,
+                    "task_id": "task-restore",
+                    "persistent_filesystem": True,
+                    "resource_constraints": {"cpu": 1, "disk": 51200},
+                }
+            )
         )
 
         assert adapter.__class__.__name__ == "VercelBackgroundProcessAdapter"
@@ -543,7 +549,7 @@ class TestBackgroundProcesses:
         assert adapter.env is env
         assert adapter.handle.command_id == "cmd_recovered"
 
-    def test_recover_background_handle_accepts_legacy_resource_config(
+    def test_recover_background_handle_uses_structured_resource_constraints(
         self, vercel_sdk, vercel_module, monkeypatch
     ):
         recovered_sandbox = _FakeSandbox(cwd="/workspace")
@@ -558,22 +564,41 @@ class TestBackgroundProcesses:
         )
 
         env, handle = vercel_module.VercelSandboxEnvironment.recover_background_handle(
-            {
-                "backend": "vercel_sandbox",
-                "sandbox_id": "sb_legacy",
-                "command_id": "cmd_legacy",
-                "runtime": "python3.13",
-                "cwd": "/workspace",
-                "timeout": 45,
-                "task_id": "task-restore",
-                "persistent_filesystem": True,
-                "resource_config": {"cpu": 2, "memory": 4096, "disk": 51200},
-            }
+            vercel_module.VercelBackgroundCheckpoint.from_json(
+                {
+                    "backend": "vercel_sandbox",
+                    "command": "python worker.py",
+                    "sandbox_id": "sb_legacy",
+                    "command_id": "cmd_legacy",
+                    "runtime": "python3.13",
+                    "cwd": "/workspace",
+                    "timeout": 45,
+                    "task_id": "task-restore",
+                    "persistent_filesystem": True,
+                    "resource_constraints": {"cpu": 2, "disk": 51200},
+                }
+            )
         )
 
         assert env._resource_constraints.to_checkpoint() == {"cpu": 2, "disk": 51200}
         assert env._resource_constraints.to_vercel_resources() == {"vcpus": 2, "memory": 4096}
         assert handle.command_id == "cmd_legacy"
+
+    def test_checkpoint_parse_rejects_missing_command(self, vercel_module):
+        with pytest.raises(ValueError, match="missing command"):
+            vercel_module.VercelBackgroundCheckpoint.from_json(
+                {
+                    "backend": "vercel_sandbox",
+                    "sandbox_id": "sb_legacy",
+                    "command_id": "cmd_legacy",
+                    "runtime": "python3.13",
+                    "cwd": "/workspace",
+                    "timeout": 45,
+                    "task_id": "task-restore",
+                    "persistent_filesystem": True,
+                    "resource_constraints": {"cpu": 2, "disk": 51200},
+                }
+            )
 
 
 # ---------------------------------------------------------------------------

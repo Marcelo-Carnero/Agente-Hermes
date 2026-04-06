@@ -295,17 +295,30 @@ class _NativeEnv:
         self.kill_background_process = MagicMock(return_value=DetachedCommandKilledResult(
             output="terminated\n",
         ))
-        self.serialize_background_handle = MagicMock(return_value={
-            "backend": "vercel_sandbox",
-            "sandbox_id": "sb_123",
-            "command_id": "cmd_123",
-            "runtime": "python3.13",
-            "cwd": "/workspace",
-            "timeout": 30,
-            "task_id": "task-1",
-            "persistent_filesystem": True,
-            "resource_config": {"cpu": 1, "disk": 51200},
-        })
+        self.serialize_background_handle = MagicMock(
+            side_effect=lambda handle, *, command: type(
+                "Checkpoint",
+                (),
+                {
+                    "backend": "vercel_sandbox",
+                    "command": command,
+                    "to_json": staticmethod(
+                        lambda: {
+                            "backend": "vercel_sandbox",
+                            "command": command,
+                            "sandbox_id": "sb_123",
+                            "command_id": "cmd_123",
+                            "runtime": "python3.13",
+                            "cwd": "/workspace",
+                            "timeout": 30,
+                            "task_id": "task-1",
+                            "persistent_filesystem": True,
+                            "resource_constraints": {"cpu": 1, "disk": 51200},
+                        }
+                    ),
+                },
+            )()
+        )
         self.create_background_process_adapter = MagicMock(
             side_effect=lambda *, command, session_id, cwd: _EnvOwnedBackgroundAdapter(
                 env=self,
@@ -339,7 +352,7 @@ class _EnvOwnedBackgroundAdapter:
     def checkpoint_data(self):
         if self.handle is None:
             return None
-        return self.env.serialize_background_handle(self.handle)
+        return self.env.serialize_background_handle(self.handle, command=self.command)
 
 
 class TestNativeBackgroundProcesses:
@@ -589,7 +602,12 @@ class TestCheckpoint:
 
             data = json.loads((tmp_path / "procs.json").read_text())
             assert data[0]["background_checkpoint"]["backend"] == "vercel_sandbox"
+            assert data[0]["background_checkpoint"]["command"] == "pytest -q"
             assert data[0]["background_checkpoint"]["command_id"] == "cmd_123"
+            assert data[0]["background_checkpoint"]["resource_constraints"] == {
+                "cpu": 1,
+                "disk": 51200,
+            }
 
     def test_recover_enqueues_watchers(self, registry, tmp_path):
         checkpoint = tmp_path / "procs.json"
@@ -641,18 +659,19 @@ class TestCheckpoint:
             "watcher_chat_id": "123",
             "watcher_thread_id": "42",
             "watcher_interval": 60,
-            "background_checkpoint": {
-                "backend": "vercel_sandbox",
-                "sandbox_id": "sb_123",
-                "command_id": "cmd_123",
-                "runtime": "python3.13",
-                "cwd": "/workspace",
-                "timeout": 30,
-                "task_id": "task-1",
-                "persistent_filesystem": True,
-                "resource_config": {"cpu": 1, "disk": 51200},
-            },
-        }]))
+                "background_checkpoint": {
+                    "backend": "vercel_sandbox",
+                    "command": "python server.py",
+                    "sandbox_id": "sb_123",
+                    "command_id": "cmd_123",
+                    "runtime": "python3.13",
+                    "cwd": "/workspace",
+                    "timeout": 30,
+                    "task_id": "task-1",
+                    "persistent_filesystem": True,
+                    "resource_constraints": {"cpu": 1, "disk": 51200},
+                },
+            }]))
         recovered_adapter = _EnvOwnedBackgroundAdapter(
             env=MagicMock(),
             command="python server.py",
@@ -693,6 +712,63 @@ class TestCheckpoint:
 
         assert recovered == 1
         session = registry.get("proc_native_fallback")
+        assert session is not None
+        assert session.detached is True
+        assert session.background_adapter is None
+        logger_mock.warning.assert_called_once()
+
+    def test_recover_invalid_native_background_checkpoint_falls_back_to_pid_recovery(
+        self, registry, tmp_path
+    ):
+        checkpoint = tmp_path / "procs.json"
+        checkpoint.write_text(json.dumps([{
+            "session_id": "proc_native_invalid",
+            "command": "sleep 999",
+            "pid": os.getpid(),
+            "task_id": "task-1",
+            "background_checkpoint": {
+                "sandbox_id": "sb_missing_backend",
+            },
+        }]))
+
+        with patch("tools.process_registry.CHECKPOINT_PATH", checkpoint), \
+            patch("tools.process_registry.logger") as logger_mock:
+            recovered = registry.recover_from_checkpoint()
+
+        assert recovered == 1
+        session = registry.get("proc_native_invalid")
+        assert session is not None
+        assert session.detached is True
+        assert session.background_adapter is None
+        logger_mock.warning.assert_called_once()
+
+    def test_recover_native_background_process_with_missing_command_falls_back_to_pid_recovery(
+        self, registry, tmp_path
+    ):
+        checkpoint = tmp_path / "procs.json"
+        checkpoint.write_text(json.dumps([{
+            "session_id": "proc_native_missing_command",
+            "command": "sleep 999",
+            "pid": os.getpid(),
+            "task_id": "task-1",
+            "background_checkpoint": {
+                "backend": "vercel_sandbox",
+                "sandbox_id": "sb_123",
+                "command_id": "cmd_123",
+                "cwd": "/workspace",
+                "timeout": 30,
+                "task_id": "task-1",
+                "persistent_filesystem": True,
+                "resource_constraints": {"cpu": 1, "disk": 51200},
+            },
+        }]))
+
+        with patch("tools.process_registry.CHECKPOINT_PATH", checkpoint), \
+            patch("tools.process_registry.logger") as logger_mock:
+            recovered = registry.recover_from_checkpoint()
+
+        assert recovered == 1
+        session = registry.get("proc_native_missing_command")
         assert session is not None
         assert session.detached is True
         assert session.background_adapter is None

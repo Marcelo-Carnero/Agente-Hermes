@@ -47,6 +47,7 @@ from tools.environments.base import (
     DetachedCommandExitedResult,
     DetachedCommandKilledResult,
     DetachedCommandResult,
+    get_backend_background_checkpoint_backend,
 )
 from tools.environments.local import _find_shell, _sanitize_subprocess_env
 from tools.environments.local import LocalEnvironment
@@ -724,7 +725,7 @@ class ProcessRegistry:
                         if s.background_adapter and hasattr(s.background_adapter, "checkpoint_data"):
                             checkpoint = s.background_adapter.checkpoint_data()
                             if checkpoint:
-                                entries[-1]["background_checkpoint"] = checkpoint
+                                entries[-1]["background_checkpoint"] = checkpoint.to_json()
             
             # Atomic write to avoid corruption on crash
             from utils import atomic_json_write
@@ -748,13 +749,10 @@ class ProcessRegistry:
 
         recovered = 0
         for entry in entries:
-            background_checkpoint = entry.get("background_checkpoint")
-            if background_checkpoint:
+            raw_background_checkpoint = entry.get("background_checkpoint")
+            backend = get_backend_background_checkpoint_backend(raw_background_checkpoint)
+            if backend:
                 try:
-                    backend = background_checkpoint.get("backend")
-                    if not backend:
-                        raise ValueError("Native background checkpoint is missing backend")
-
                     from tools.environments.daytona import DaytonaEnvironment
                     from tools.environments.docker import DockerEnvironment
                     from tools.environments.managed_modal import ManagedModalEnvironment
@@ -776,14 +774,17 @@ class ProcessRegistry:
                     env_cls = env_cls_by_backend.get(backend)
                     if env_cls is None:
                         raise ValueError(
-                            f"Unsupported native background checkpoint backend: {backend}"
+                            f"Unsupported background checkpoint backend: {backend}"
                         )
 
+                    background_checkpoint = env_cls.parse_background_checkpoint(
+                        raw_background_checkpoint
+                    )
                     env, adapter = env_cls.recover_background_session(background_checkpoint)
 
                     session = ProcessSession(
                         id=entry["session_id"],
-                        command=entry.get("command", "unknown"),
+                        command=background_checkpoint.command,
                         task_id=entry.get("task_id", ""),
                         session_key=entry.get("session_key", ""),
                         pid=entry.get("pid"),
@@ -800,9 +801,9 @@ class ProcessRegistry:
                         self._running[session.id] = session
                     recovered += 1
                     logger.info(
-                        "Recovered native background process: %s (%s)",
+                        "Recovered background process from backend checkpoint: %s (%s)",
                         session.command[:60],
-                        background_checkpoint.get("backend", "native"),
+                        background_checkpoint.backend,
                     )
                     if session.watcher_interval > 0:
                         self.pending_watchers.append({
@@ -828,11 +829,17 @@ class ProcessRegistry:
                     # Until a backend implements that contract, Hermes can only
                     # attempt best-effort detached recovery from a stored pid.
                     logger.warning(
-                        "Failed to recover native background process %s: %s; "
+                        "Failed to recover background process from backend checkpoint %s: %s; "
                         "falling back to pid-only detached recovery",
                         entry.get("session_id", "unknown"),
                         exc,
                     )
+            elif raw_background_checkpoint is not None:
+                logger.warning(
+                    "Ignoring invalid background checkpoint for %s; "
+                    "falling back to pid-only detached recovery",
+                    entry.get("session_id", "unknown"),
+                )
 
             pid = entry.get("pid")
             if not pid:

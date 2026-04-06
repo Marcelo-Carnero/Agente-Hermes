@@ -15,7 +15,7 @@ import shlex
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +29,7 @@ from tools.environments.base import (
     DetachedCommandResult,
     DetachedCommandRunningResult,
     DetachedCommandSpawnResult,
+    BackendBackgroundCheckpoint,
 )
 from tools.interrupt import is_interrupted
 
@@ -242,10 +243,88 @@ class VercelBackgroundProcessAdapter:
         except Exception as exc:
             return DetachedCommandErrorResult(error=f"Vercel background kill failed: {exc}")
 
-    def checkpoint_data(self) -> dict[str, Any] | None:
+    def checkpoint_data(self) -> "VercelBackgroundCheckpoint | None":
         if self.handle is None:
             return None
-        return self.env.serialize_background_handle(self.handle)
+        return self.env.serialize_background_handle(self.handle, command=self.command)
+
+
+@dataclass(frozen=True)
+class VercelBackgroundCheckpoint(BackendBackgroundCheckpoint):
+    """Parsed Vercel background checkpoint with strict JSON boundaries."""
+
+    command: str
+    sandbox_id: str
+    command_id: str
+    runtime: str | None
+    cwd: str
+    timeout: int
+    task_id: str
+    persistent_filesystem: bool
+    resource_constraints: VercelResourceConstraints
+
+    @classmethod
+    def from_json(cls, payload: Any) -> "VercelBackgroundCheckpoint":
+        if not isinstance(payload, dict):
+            raise ValueError("Vercel background checkpoint must be a JSON object")
+
+        backend = payload.get("backend")
+        if backend != "vercel_sandbox":
+            raise ValueError("Checkpoint does not belong to Vercel Sandbox")
+
+        command = payload.get("command")
+        sandbox_id = payload.get("sandbox_id")
+        command_id = payload.get("command_id")
+        cwd = payload.get("cwd")
+        timeout = payload.get("timeout")
+        task_id = payload.get("task_id")
+        persistent_filesystem = payload.get("persistent_filesystem")
+
+        if not isinstance(command, str) or not command:
+            raise ValueError("Vercel background checkpoint is missing command")
+        if not isinstance(sandbox_id, str) or not sandbox_id:
+            raise ValueError("Vercel background checkpoint is missing sandbox_id")
+        if not isinstance(command_id, str) or not command_id:
+            raise ValueError("Vercel background checkpoint is missing command_id")
+        if not isinstance(cwd, str) or not cwd:
+            raise ValueError("Vercel background checkpoint is missing cwd")
+        if not isinstance(timeout, int):
+            raise ValueError("Vercel background checkpoint is missing timeout")
+        if not isinstance(task_id, str) or not task_id:
+            raise ValueError("Vercel background checkpoint is missing task_id")
+        if not isinstance(persistent_filesystem, bool):
+            raise ValueError(
+                "Vercel background checkpoint is missing persistent_filesystem"
+            )
+
+        runtime = payload.get("runtime")
+        if runtime is not None and not isinstance(runtime, str):
+            raise ValueError("Vercel background checkpoint runtime must be a string or null")
+        resource_constraints = payload.get("resource_constraints")
+        if not isinstance(resource_constraints, dict):
+            raise ValueError(
+                "Vercel background checkpoint is missing resource_constraints"
+            )
+
+        return cls(
+            backend="vercel_sandbox",
+            command=command,
+            sandbox_id=sandbox_id,
+            command_id=command_id,
+            runtime=runtime,
+            cwd=cwd,
+            timeout=timeout,
+            task_id=task_id,
+            persistent_filesystem=persistent_filesystem,
+            resource_constraints=VercelResourceConstraints.from_checkpoint(
+                resource_constraints
+            ),
+        )
+
+    def to_json(self) -> dict[str, Any]:
+        payload = asdict(self)
+        payload["resource_constraints"] = self.resource_constraints.to_checkpoint()
+        return payload
 
 
 class VercelSandboxEnvironment(BaseEnvironment):
@@ -270,18 +349,22 @@ class VercelSandboxEnvironment(BaseEnvironment):
         )
 
     @classmethod
+    def parse_background_checkpoint(cls, payload: Any) -> VercelBackgroundCheckpoint:
+        return VercelBackgroundCheckpoint.from_json(payload)
+
+    @classmethod
     def recover_background_session(
         cls,
-        checkpoint: dict[str, Any],
+        checkpoint: BackendBackgroundCheckpoint,
     ) -> tuple["VercelSandboxEnvironment", VercelBackgroundProcessAdapter]:
-        if checkpoint.get("backend") != "vercel_sandbox":
-            raise ValueError("Checkpoint does not belong to Vercel Sandbox")
+        if not isinstance(checkpoint, VercelBackgroundCheckpoint):
+            raise TypeError("Vercel background recovery requires a parsed checkpoint")
 
         env, handle = cls.recover_background_handle(checkpoint)
         adapter = VercelBackgroundProcessAdapter(
             env=env,
-            command=checkpoint.get("command", "unknown"),
-            cwd=checkpoint.get("cwd", ""),
+            command=checkpoint.command,
+            cwd=checkpoint.cwd,
             handle=handle,
         )
         return env, adapter
@@ -419,27 +502,35 @@ class VercelSandboxEnvironment(BaseEnvironment):
             output = ""
         return DetachedCommandKilledResult(output=output)
 
-    def serialize_background_handle(self, handle: VercelBackgroundHandle) -> dict[str, Any]:
+    def serialize_background_handle(
+        self,
+        handle: VercelBackgroundHandle,
+        *,
+        command: str,
+    ) -> VercelBackgroundCheckpoint:
         sandbox_id = handle.sandbox_id or getattr(self._sandbox, "sandbox_id", "") or getattr(getattr(self._sandbox, "sandbox", None), "id", "")
         command_id = handle.command_id or getattr(handle.command, "cmd_id", "")
+        if not isinstance(command, str) or not command:
+            raise ValueError("Vercel background checkpoint requires a command string")
         if not sandbox_id or not command_id:
             raise ValueError("Vercel background checkpoint requires sandbox and command identifiers")
-        return {
-            "backend": "vercel_sandbox",
-            "sandbox_id": sandbox_id,
-            "command_id": command_id,
-            "runtime": self._runtime,
-            "cwd": self.cwd,
-            "timeout": self.timeout,
-            "task_id": self._task_id,
-            "persistent_filesystem": self._persistent,
-            "resource_config": self._resource_constraints.to_checkpoint(),
-        }
+        return VercelBackgroundCheckpoint(
+            backend="vercel_sandbox",
+            command=command,
+            sandbox_id=sandbox_id,
+            command_id=command_id,
+            runtime=self._runtime,
+            cwd=self.cwd,
+            timeout=self.timeout,
+            task_id=self._task_id,
+            persistent_filesystem=self._persistent,
+            resource_constraints=self._resource_constraints,
+        )
 
     @classmethod
     def recover_background_handle(
         cls,
-        checkpoint: dict[str, Any],
+        checkpoint: VercelBackgroundCheckpoint,
     ) -> tuple["VercelSandboxEnvironment", VercelBackgroundHandle]:
         from vercel.sandbox import (
             Sandbox,
@@ -449,26 +540,22 @@ class VercelSandboxEnvironment(BaseEnvironment):
             SandboxServerError,
         )
 
-        sandbox_id = checkpoint.get("sandbox_id")
-        command_id = checkpoint.get("command_id")
-        if not sandbox_id or not command_id:
-            raise ValueError("Vercel background checkpoint is missing sandbox_id or command_id")
+        sandbox_id = checkpoint.sandbox_id
+        command_id = checkpoint.command_id
 
         sandbox = Sandbox.get(sandbox_id=sandbox_id)
 
         env = cls.__new__(cls)
         BaseEnvironment.__init__(
             env,
-            cwd=checkpoint.get("cwd") or "/",
-            timeout=int(checkpoint.get("timeout") or 60),
+            cwd=checkpoint.cwd,
+            timeout=checkpoint.timeout,
         )
-        env._runtime = checkpoint.get("runtime") or None
-        env._requested_cwd = checkpoint.get("cwd") or "/"
-        env._persistent = bool(checkpoint.get("persistent_filesystem", True))
-        env._task_id = checkpoint.get("task_id") or "default"
-        env._resource_constraints = VercelResourceConstraints.from_checkpoint(
-            checkpoint.get("resource_constraints") or checkpoint.get("resource_config")
-        )
+        env._runtime = checkpoint.runtime
+        env._requested_cwd = checkpoint.cwd
+        env._persistent = checkpoint.persistent_filesystem
+        env._task_id = checkpoint.task_id
+        env._resource_constraints = checkpoint.resource_constraints
         env._lock = threading.Lock()
         env._sandbox = sandbox
         env._remote_home = "/root"
@@ -480,7 +567,7 @@ class VercelSandboxEnvironment(BaseEnvironment):
             SandboxRateLimitError,
             SandboxServerError,
         )
-        env._attach_sandbox(sandbox, requested_cwd=checkpoint.get("cwd") or "/")
+        env._attach_sandbox(sandbox, requested_cwd=checkpoint.cwd)
 
         command = sandbox.get_command(command_id)
         return env, VercelBackgroundHandle(

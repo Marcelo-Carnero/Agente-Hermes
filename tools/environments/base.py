@@ -82,6 +82,26 @@ DetachedCommandResult = (
 )
 
 
+@dataclass(frozen=True)
+class BackendBackgroundCheckpoint:
+    """Parsed backend-owned background checkpoint shared across backends."""
+
+    backend: str
+    command: str
+
+    def to_json(self) -> dict[str, Any]:
+        """Serialize the parsed checkpoint back to JSON."""
+        return {"backend": self.backend, "command": self.command}
+
+
+def get_backend_background_checkpoint_backend(payload: Any) -> str | None:
+    """Return the backend discriminator for a raw checkpoint payload."""
+    if not isinstance(payload, dict):
+        return None
+    backend = payload.get("backend")
+    return backend if isinstance(backend, str) and backend else None
+
+
 class BaseEnvironment(ABC):
     """Common interface for all Hermes execution backends.
 
@@ -127,9 +147,16 @@ class BaseEnvironment(ABC):
         )
 
     @classmethod
+    def parse_background_checkpoint(cls, payload: Any) -> BackendBackgroundCheckpoint:
+        """Parse backend-owned checkpoint JSON into a structured model."""
+        raise ValueError(
+            f"Background-process checkpoint parsing is not supported for backend {cls.__name__}"
+        )
+
+    @classmethod
     def recover_background_session(
         cls,
-        checkpoint: dict[str, Any],
+        checkpoint: BackendBackgroundCheckpoint,
     ) -> tuple["BaseEnvironment", "BackgroundProcessAdapter"]:
         """Recover a background-process environment/adapter pair from checkpoint metadata."""
         raise ValueError(
