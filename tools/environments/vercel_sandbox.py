@@ -202,7 +202,7 @@ class VercelBackgroundHandle:
 class VercelBackgroundProcessAdapter:
     """Vercel-owned adapter mapping native detached commands to Hermes' protocol."""
 
-    env: "VercelSandboxEnvironment"
+    env: VercelSandboxEnvironment
     command: str
     cwd: str
     handle: VercelBackgroundHandle | None = None
@@ -243,7 +243,7 @@ class VercelBackgroundProcessAdapter:
         except Exception as exc:
             return DetachedCommandErrorResult(error=f"Vercel background kill failed: {exc}")
 
-    def checkpoint_data(self) -> "VercelBackgroundCheckpoint | None":
+    def checkpoint_data(self) -> VercelBackgroundCheckpoint | None:
         if self.handle is None:
             return None
         return self.env.serialize_background_handle(self.handle, command=self.command)
@@ -264,7 +264,7 @@ class VercelBackgroundCheckpoint(BackendBackgroundCheckpoint):
     resource_constraints: VercelResourceConstraints
 
     @classmethod
-    def from_json(cls, payload: Any) -> "VercelBackgroundCheckpoint":
+    def from_json(cls, payload: Any) -> VercelBackgroundCheckpoint:
         if not isinstance(payload, dict):
             raise ValueError("Vercel background checkpoint must be a JSON object")
 
@@ -356,7 +356,7 @@ class VercelSandboxEnvironment(BaseEnvironment):
     def recover_background_session(
         cls,
         checkpoint: BackendBackgroundCheckpoint,
-    ) -> tuple["VercelSandboxEnvironment", VercelBackgroundProcessAdapter]:
+    ) -> tuple[VercelSandboxEnvironment, VercelBackgroundProcessAdapter]:
         if not isinstance(checkpoint, VercelBackgroundCheckpoint):
             raise TypeError("Vercel background recovery requires a parsed checkpoint")
 
@@ -531,7 +531,7 @@ class VercelSandboxEnvironment(BaseEnvironment):
     def recover_background_handle(
         cls,
         checkpoint: VercelBackgroundCheckpoint,
-    ) -> tuple["VercelSandboxEnvironment", VercelBackgroundHandle]:
+    ) -> tuple[VercelSandboxEnvironment, VercelBackgroundHandle]:
         from vercel.sandbox import (
             Sandbox,
             SandboxAuthError,

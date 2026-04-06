@@ -1,5 +1,7 @@
 """Base class for all Hermes execution environment backends."""
 
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 import os
@@ -136,7 +138,7 @@ class BaseEnvironment(ABC):
         command: str,
         session_id: str,
         cwd: str | None,
-    ) -> "BackgroundProcessAdapter":
+    ) -> BackgroundProcessAdapter:
         """Build the detached-process adapter for this environment backend."""
         from tools.background_process_adapters import ShellEnvironmentBackgroundAdapter
 
@@ -157,7 +159,7 @@ class BaseEnvironment(ABC):
     def recover_background_session(
         cls,
         checkpoint: BackendBackgroundCheckpoint,
-    ) -> tuple["BaseEnvironment", "BackgroundProcessAdapter"]:
+    ) -> tuple[BaseEnvironment, BackgroundProcessAdapter]:
         """Recover a background-process environment/adapter pair from checkpoint metadata."""
         raise ValueError(
             f"Background-process recovery is not supported for backend {cls.__name__}"
