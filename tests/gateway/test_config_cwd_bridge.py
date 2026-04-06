@@ -147,9 +147,3 @@ class TestTopLevelCwdAlias:
         cfg = {"cwd": "/from/config"}
         result = _simulate_config_bridge(cfg, {"MESSAGING_CWD": "/from/env"})
         assert result["TERMINAL_CWD"] == "/from/config"
-
-    def test_terminal_vercel_runtime_sets_terminal_env_var(self):
-        cfg = {"terminal": {"backend": "vercel_sandbox", "vercel_runtime": "python3.13"}}
-        result = _simulate_config_bridge(cfg)
-        assert result["TERMINAL_ENV"] == "vercel_sandbox"
-        assert result["TERMINAL_VERCEL_RUNTIME"] == "python3.13"

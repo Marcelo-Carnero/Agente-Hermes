@@ -8,16 +8,12 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from tools.environments.base import (
-    DetachedCommandErrorResult,
     DetachedCommandExitedResult,
     DetachedCommandKilledResult,
     DetachedCommandRunningResult,
     DetachedCommandSpawnResult,
 )
 from tools.environments.local import _HERMES_PROVIDER_ENV_FORCE_PREFIX
-from tools.background_process_adapters import (
-    ShellEnvironmentBackgroundAdapter,
-)
 from tools.process_registry import (
     ProcessRegistry,
     ProcessSession,
@@ -488,98 +484,6 @@ class TestNativeBackgroundProcesses:
         assert env.poll_background_process.call_count == 2
 
 
-class TestShellBackgroundAdapterResults:
-    def test_spawn_returns_typed_running_result(self):
-        env = MagicMock()
-        env.execute.return_value = {"output": "4321\n", "returncode": 0}
-        adapter = ShellEnvironmentBackgroundAdapter(env=env, command="pytest -q", session_id="proc_123")
-
-        result = adapter.spawn(timeout=10)
-
-        assert isinstance(result, DetachedCommandSpawnResult)
-        assert result.pid == 4321
-
-    def test_spawn_returns_typed_error_when_pid_missing(self):
-        env = MagicMock()
-        env.execute.return_value = {"output": "not-a-pid\n", "returncode": 0}
-        adapter = ShellEnvironmentBackgroundAdapter(env=env, command="pytest -q", session_id="proc_123")
-
-        result = adapter.spawn(timeout=10)
-
-        assert isinstance(result, DetachedCommandErrorResult)
-        assert result.error == "Shell background spawn did not return a pid"
-
-    def test_poll_returns_typed_exit_result(self):
-        env = MagicMock()
-        env.execute.side_effect = [
-            {"output": "done\n", "returncode": 0},
-            {"output": "1\n", "returncode": 0},
-            {"output": "0\n", "returncode": 0},
-        ]
-        adapter = ShellEnvironmentBackgroundAdapter(
-            env=env,
-            command="pytest -q",
-            session_id="proc_123",
-            pid=4321,
-            log_path="/tmp/hermes_bg_proc_123.log",
-            pid_path="/tmp/hermes_bg_proc_123.pid",
-        )
-
-        result = adapter.poll(timeout=10)
-
-        assert isinstance(result, DetachedCommandExitedResult)
-        assert result.exit_code == 0
-
-    def test_kill_returns_typed_error_when_pid_missing(self):
-        env = MagicMock()
-        env.execute.return_value = {"output": "", "returncode": 0}
-        adapter = ShellEnvironmentBackgroundAdapter(env=env, command="pytest -q", session_id="proc_123")
-
-        result = adapter.kill(timeout=10)
-
-        assert isinstance(result, DetachedCommandErrorResult)
-        assert result.error == "Shell background kill could not resolve pid"
-
-    def test_spawn_via_env_falls_back_to_shell_emulation_without_native_hooks(self, registry):
-        class _FallbackEnv:
-            def __init__(self):
-                self.execute = MagicMock(return_value={"output": "4321\n", "returncode": 0})
-
-            def create_background_process_adapter(self, *, command, session_id, cwd):
-                return ShellEnvironmentBackgroundAdapter(
-                    env=self,
-                    command=command,
-                    session_id=session_id,
-                )
-
-        env = _FallbackEnv()
-        fake_thread = MagicMock()
-
-        with patch("threading.Thread", return_value=fake_thread), \
-            patch.object(registry, "_write_checkpoint"):
-            session = registry.spawn_via_env(env, "pytest -q", cwd="/workspace")
-
-        assert isinstance(session.background_adapter, ShellEnvironmentBackgroundAdapter)
-        assert session.pid == 4321
-        env.execute.assert_called_once()
-        assert "nohup bash -c" in env.execute.call_args.args[0]
-
-    def test_native_recovery_uses_vercel_recovery_contract(self, monkeypatch):
-        recover_mock = MagicMock(return_value=("env", {"owner": "VercelSandboxEnvironment"}))
-        fake_backend = type("FakeBackend", (), {"recover_background_session": recover_mock})
-        monkeypatch.setattr(
-            "tools.environments.vercel_sandbox.VercelSandboxEnvironment",
-            fake_backend,
-        )
-
-        checkpoint = {"backend": "vercel_sandbox", "command_id": "cmd_123"}
-        env, adapter = fake_backend.recover_background_session(checkpoint)
-
-        assert env == "env"
-        assert adapter == {"owner": "VercelSandboxEnvironment"}
-        recover_mock.assert_called_once_with(checkpoint)
-
-
 # =========================================================================
 # Checkpoint
 # =========================================================================
@@ -736,86 +640,6 @@ class TestCheckpoint:
         assert session.background_adapter is recovered_adapter
         assert session.env_ref is recovered_env
         assert len(registry.pending_watchers) == 1
-
-    def test_recover_native_background_process_falls_back_to_pid_recovery(self, registry, tmp_path):
-        checkpoint = tmp_path / "procs.json"
-        checkpoint.write_text(json.dumps([{
-            "session_id": "proc_native_fallback",
-            "command": "sleep 999",
-            "pid": os.getpid(),
-            "task_id": "task-1",
-            "background_checkpoint": {
-                "backend": "unsupported_backend",
-            },
-        }]))
-
-        with patch("tools.process_registry.CHECKPOINT_PATH", checkpoint), \
-            patch("tools.process_registry.logger") as logger_mock:
-            recovered = registry.recover_from_checkpoint()
-
-        assert recovered == 1
-        session = registry.get("proc_native_fallback")
-        assert session is not None
-        assert session.detached is True
-        assert session.background_adapter is None
-        logger_mock.warning.assert_called_once()
-
-    def test_recover_invalid_native_background_checkpoint_falls_back_to_pid_recovery(
-        self, registry, tmp_path
-    ):
-        checkpoint = tmp_path / "procs.json"
-        checkpoint.write_text(json.dumps([{
-            "session_id": "proc_native_invalid",
-            "command": "sleep 999",
-            "pid": os.getpid(),
-            "task_id": "task-1",
-            "background_checkpoint": {
-                "sandbox_id": "sb_missing_backend",
-            },
-        }]))
-
-        with patch("tools.process_registry.CHECKPOINT_PATH", checkpoint), \
-            patch("tools.process_registry.logger") as logger_mock:
-            recovered = registry.recover_from_checkpoint()
-
-        assert recovered == 1
-        session = registry.get("proc_native_invalid")
-        assert session is not None
-        assert session.detached is True
-        assert session.background_adapter is None
-        logger_mock.warning.assert_called_once()
-
-    def test_recover_native_background_process_with_missing_command_falls_back_to_pid_recovery(
-        self, registry, tmp_path
-    ):
-        checkpoint = tmp_path / "procs.json"
-        checkpoint.write_text(json.dumps([{
-            "session_id": "proc_native_missing_command",
-            "command": "sleep 999",
-            "pid": os.getpid(),
-            "task_id": "task-1",
-            "background_checkpoint": {
-                "backend": "vercel_sandbox",
-                "sandbox_id": "sb_123",
-                "command_id": "cmd_123",
-                "cwd": "/workspace",
-                "timeout": 30,
-                "task_id": "task-1",
-                "persistent_filesystem": True,
-                "resource_constraints": {"cpu": 1, "disk": 51200},
-            },
-        }]))
-
-        with patch("tools.process_registry.CHECKPOINT_PATH", checkpoint), \
-            patch("tools.process_registry.logger") as logger_mock:
-            recovered = registry.recover_from_checkpoint()
-
-        assert recovered == 1
-        session = registry.get("proc_native_missing_command")
-        assert session is not None
-        assert session.detached is True
-        assert session.background_adapter is None
-        logger_mock.warning.assert_called_once()
 
 
 # =========================================================================

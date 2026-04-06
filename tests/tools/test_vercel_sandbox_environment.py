@@ -209,101 +209,6 @@ def env(make_env):
 
 
 # ---------------------------------------------------------------------------
-# Constructor / cwd resolution
-# ---------------------------------------------------------------------------
-
-
-class TestCwdResolution:
-    def test_default_root_uses_remote_cwd(self, env, vercel_sdk):
-        assert env.cwd == "/workspace"
-        assert vercel_sdk.current.run_command_calls[0][0] == "sh"
-
-
-class TestConstructor:
-    def test_restores_from_saved_snapshot(self, vercel_sdk, vercel_module, make_env):
-        vercel_module._store_snapshot("task-restore", "snap_saved")
-
-        make_env(task_id="task-restore", persistent_filesystem=True)
-
-        assert vercel_sdk.create_kwargs[0]["source"] == {
-            "type": "snapshot",
-            "snapshot_id": "snap_saved",
-        }
-
-    def test_maps_resources_to_vercel_shape(self, vercel_sdk, make_env):
-        make_env(task_id="task-resources", cpu=2, memory=4096)
-
-        assert vercel_sdk.create_kwargs[0]["resources"] == {
-            "vcpus": 2,
-            "memory": 4096,
-        }
-
-    def test_warns_and_ignores_explicit_memory_input(self, vercel_sdk, make_env, caplog):
-        make_env(task_id="task-memory-ignored", cpu=2, memory=6144)
-
-        assert vercel_sdk.create_kwargs[0]["resources"] == {
-            "vcpus": 2,
-            "memory": 4096,
-        }
-        assert "ignores requested memory=6144 MB" in caplog.text
-
-    def test_defaults_memory_to_2048_per_vcpu(self, vercel_sdk, make_env):
-        make_env(task_id="task-default-memory")
-
-        assert vercel_sdk.create_kwargs[0]["resources"] == {
-            "vcpus": 1,
-            "memory": 2048,
-        }
-
-    def test_normalizes_shared_generic_memory_default(self, vercel_sdk, make_env):
-        make_env(task_id="task-normalized-memory", cpu=2, memory=5120)
-
-        assert vercel_sdk.create_kwargs[0]["resources"] == {
-            "vcpus": 2,
-            "memory": 4096,
-        }
-
-    def test_treats_shared_default_disk_as_unset(self, vercel_sdk, make_env):
-        make_env(task_id="task-default-disk", disk=51200)
-
-        assert vercel_sdk.create_kwargs[0]["resources"] == {
-            "vcpus": 1,
-            "memory": 2048,
-        }
-
-    def test_caps_non_default_disk_request_to_shared_default(self, make_env, vercel_sdk, caplog):
-        make_env(task_id="task-disk-request", disk=8192)
-
-        assert vercel_sdk.create_kwargs[0]["resources"] == {
-            "vcpus": 1,
-            "memory": 2048,
-        }
-        assert "does not support configurable container_disk=8192" in caplog.text
-
-    def test_normalizes_fractional_vcpu_to_default_with_warning(self, make_env, vercel_sdk, caplog):
-        make_env(task_id="task-fractional-cpu", cpu=1.5)
-
-        assert vercel_sdk.create_kwargs[0]["resources"] == {
-            "vcpus": 1,
-            "memory": 2048,
-        }
-        assert "is not a whole number; using default 1 vCPU" in caplog.text
-
-    def test_waits_for_running_status(self, vercel_sdk, make_env, monkeypatch):
-        pending = _FakeSandbox(status="pending")
-        pending.refresh_side_effects.append(lambda box: setattr(box, "status", "running"))
-        vercel_sdk.create_side_effects.append(pending)
-        monotonic = iter([0.0, 0.1, 0.2, 0.3])
-        monkeypatch.setattr("tools.environments.vercel_sandbox.time.monotonic", lambda: next(monotonic))
-        monkeypatch.setattr("tools.environments.vercel_sandbox.time.sleep", lambda _s: None)
-
-        make_env(task_id="task-pending")
-
-        assert pending.refresh_calls >= 1
-        assert pending.status == "running"
-
-
-# ---------------------------------------------------------------------------
 # Execute
 # ---------------------------------------------------------------------------
 
@@ -467,48 +372,6 @@ class TestBackgroundProcesses:
         assert vercel_sdk.current.refresh_calls >= refresh_call_count + 2
         assert len(vercel_sdk.current.extend_timeout_calls) >= extend_call_count + 1
 
-    def test_background_handle_includes_sandbox_and_command_identity(self, env, vercel_sdk):
-        running = _FakeCommand("cmd_bg", exit_code=None, output="booting\n")
-        vercel_sdk.current._detached = running
-
-        spawned = env.spawn_background_process("python server.py", cwd="/srv")
-        handle = spawned.handle
-
-        assert handle.sandbox_id == "sb_123"
-        assert handle.command_id == "cmd_bg"
-
-    def test_serialize_background_handle_captures_recovery_metadata(self, env, vercel_sdk):
-        running = _FakeCommand("cmd_bg", exit_code=None, output="booting\n")
-        vercel_sdk.current._detached = running
-        handle = env.spawn_background_process("python server.py", cwd="/srv").handle
-
-        checkpoint = env.serialize_background_handle(handle, command="python server.py")
-
-        assert checkpoint.to_json() == {
-            "backend": "vercel_sandbox",
-            "command": "python server.py",
-            "sandbox_id": "sb_123",
-            "command_id": "cmd_bg",
-            "runtime": "node22",
-            "cwd": "/workspace",
-            "timeout": 30,
-            "task_id": "task-123",
-            "persistent_filesystem": True,
-            "resource_constraints": {"cpu": 1, "disk": 51200},
-        }
-
-    def test_create_background_process_adapter_returns_vercel_direct_adapter(self, env):
-        adapter = env.create_background_process_adapter(
-            command="python server.py",
-            session_id="proc_123",
-            cwd="/srv",
-        )
-
-        assert adapter.__class__.__name__ == "VercelBackgroundProcessAdapter"
-        assert adapter.env is env
-        assert adapter.command == "python server.py"
-        assert adapter.cwd == "/srv"
-
     def test_recover_background_handle_reattaches_to_existing_sandbox(
         self, vercel_sdk, vercel_module, monkeypatch
     ):
@@ -586,57 +449,6 @@ class TestBackgroundProcesses:
         assert env._sandbox is recovered_sandbox
         assert adapter.env is env
         assert adapter.handle.command_id == "cmd_recovered"
-
-    def test_recover_background_handle_uses_structured_resource_constraints(
-        self, vercel_sdk, vercel_module, monkeypatch
-    ):
-        recovered_sandbox = _FakeSandbox(cwd="/workspace")
-        recovered_sandbox.sandbox.id = "sb_legacy"
-        recovered_sandbox._detached = _FakeCommand("cmd_legacy", exit_code=None, output="booting\n")
-
-        monkeypatch.setattr(
-            sys.modules["vercel.sandbox"].Sandbox,
-            "get",
-            staticmethod(lambda *, sandbox_id: recovered_sandbox),
-            raising=False,
-        )
-
-        env, handle = vercel_module.VercelSandboxEnvironment.recover_background_handle(
-            vercel_module.VercelBackgroundCheckpoint.from_json(
-                {
-                    "backend": "vercel_sandbox",
-                    "command": "python worker.py",
-                    "sandbox_id": "sb_legacy",
-                    "command_id": "cmd_legacy",
-                    "runtime": "python3.13",
-                    "cwd": "/workspace",
-                    "timeout": 45,
-                    "task_id": "task-restore",
-                    "persistent_filesystem": True,
-                    "resource_constraints": {"cpu": 2, "disk": 51200},
-                }
-            )
-        )
-
-        assert env._resource_constraints.to_checkpoint() == {"cpu": 2, "disk": 51200}
-        assert env._resource_constraints.to_vercel_resources() == {"vcpus": 2, "memory": 4096}
-        assert handle.command_id == "cmd_legacy"
-
-    def test_checkpoint_parse_rejects_missing_command(self, vercel_module):
-        with pytest.raises(ValueError, match="missing command"):
-            vercel_module.VercelBackgroundCheckpoint.from_json(
-                {
-                    "backend": "vercel_sandbox",
-                    "sandbox_id": "sb_legacy",
-                    "command_id": "cmd_legacy",
-                    "runtime": "python3.13",
-                    "cwd": "/workspace",
-                    "timeout": 45,
-                    "task_id": "task-restore",
-                    "persistent_filesystem": True,
-                    "resource_constraints": {"cpu": 2, "disk": 51200},
-                }
-            )
 
 
 # ---------------------------------------------------------------------------

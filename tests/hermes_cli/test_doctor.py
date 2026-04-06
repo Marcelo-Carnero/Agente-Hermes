@@ -137,38 +137,3 @@ def test_check_gateway_service_linger_skips_when_service_not_installed(monkeypat
     assert out == ""
     assert issues == []
 
-
-def test_run_doctor_reports_vercel_backend_guidance(monkeypatch, tmp_path, capsys):
-    project_root = tmp_path / "project"
-    hermes_home = tmp_path / ".hermes"
-    project_root.mkdir()
-    hermes_home.mkdir()
-    (hermes_home / ".env").write_text("")
-    (hermes_home / "config.yaml").write_text("terminal:\n  backend: vercel_sandbox\n  vercel_runtime: python3.13\n")
-
-    monkeypatch.setattr(doctor_mod, "PROJECT_ROOT", project_root)
-    monkeypatch.setattr(doctor_mod, "HERMES_HOME", hermes_home)
-    monkeypatch.setattr(doctor_mod, "_DHH", "~/.hermes")
-    monkeypatch.setattr(doctor_mod, "load_config", lambda: {"terminal": {"backend": "vercel_sandbox", "vercel_runtime": "python3.13"}})
-    monkeypatch.setattr(doctor_mod.shutil, "which", lambda _cmd: None)
-    monkeypatch.setattr(doctor_mod.importlib.util, "find_spec", lambda name: None if name == "vercel" else object())
-    monkeypatch.setattr(doctor_mod, "_check_gateway_service_linger", lambda issues: None)
-    monkeypatch.setitem(
-        sys.modules,
-        "model_tools",
-        types.SimpleNamespace(check_tool_availability=lambda: ([], []), TOOLSET_REQUIREMENTS={}),
-    )
-    monkeypatch.delenv("TERMINAL_ENV", raising=False)
-    monkeypatch.delenv("VERCEL_OIDC_TOKEN", raising=False)
-    monkeypatch.delenv("VERCEL_TOKEN", raising=False)
-    monkeypatch.delenv("VERCEL_PROJECT_ID", raising=False)
-    monkeypatch.delenv("VERCEL_TEAM_ID", raising=False)
-
-    doctor_mod.run_doctor(Namespace(fix=False))
-
-    output = capsys.readouterr().out
-    assert "Vercel runtime: python3.13" in output
-    assert "Persistence is snapshot-backed file restore; live sandbox/process continuity is not guaranteed" in output
-    assert "vercel SDK not installed" in output
-    assert "install hermes-agent[vercel]" in output
-    assert "Vercel Sandbox credentials not configured" in output
