@@ -7,6 +7,13 @@ import pytest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from tools.environments.base import (
+    DetachedCommandErrorResult,
+    DetachedCommandExitedResult,
+    DetachedCommandKilledResult,
+    DetachedCommandRunningResult,
+    DetachedCommandSpawnResult,
+)
 from tools.environments.local import _HERMES_PROVIDER_ENV_FORCE_PREFIX
 from tools.process_registry import (
     NativeEnvironmentBackgroundAdapter,
@@ -272,28 +279,21 @@ class TestSpawnEnvSanitization:
 class _NativeEnv:
     def __init__(self):
         self.execute = MagicMock()
-        self.spawn_background_process = MagicMock(return_value={
-            "handle": "cmd_123",
-            "pid": 321,
-            "status": "running",
-            "output": "booting\n",
-        })
-        self.poll_background_process = MagicMock(return_value={
-            "status": "running",
-            "output": "booting\nstill running\n",
-        })
-        self.wait_background_process = MagicMock(return_value={
-            "status": "exited",
-            "exited": True,
-            "exit_code": 0,
-            "output": "booting\ndone\n",
-        })
-        self.kill_background_process = MagicMock(return_value={
-            "status": "killed",
-            "exited": True,
-            "exit_code": -15,
-            "output": "terminated\n",
-        })
+        self.spawn_background_process = MagicMock(return_value=DetachedCommandSpawnResult(
+            handle="cmd_123",
+            pid=321,
+            output="booting\n",
+        ))
+        self.poll_background_process = MagicMock(return_value=DetachedCommandRunningResult(
+            output="booting\nstill running\n",
+        ))
+        self.wait_background_process = MagicMock(return_value=DetachedCommandExitedResult(
+            exit_code=0,
+            output="booting\ndone\n",
+        ))
+        self.kill_background_process = MagicMock(return_value=DetachedCommandKilledResult(
+            output="terminated\n",
+        ))
         self.serialize_background_handle = MagicMock(return_value={
             "backend": "vercel_sandbox",
             "sandbox_id": "sb_123",
@@ -375,6 +375,59 @@ class TestNativeBackgroundProcesses:
         assert session.exit_code == -1
         assert "backend unavailable" in session.output_buffer
         assert session.id in registry._finished
+
+
+class TestShellBackgroundAdapterResults:
+    def test_spawn_returns_typed_running_result(self):
+        env = MagicMock()
+        env.execute.return_value = {"output": "4321\n", "returncode": 0}
+        adapter = ShellEnvironmentBackgroundAdapter(env=env, command="pytest -q", session_id="proc_123")
+
+        result = adapter.spawn(timeout=10)
+
+        assert isinstance(result, DetachedCommandSpawnResult)
+        assert result.pid == 4321
+
+    def test_spawn_returns_typed_error_when_pid_missing(self):
+        env = MagicMock()
+        env.execute.return_value = {"output": "not-a-pid\n", "returncode": 0}
+        adapter = ShellEnvironmentBackgroundAdapter(env=env, command="pytest -q", session_id="proc_123")
+
+        result = adapter.spawn(timeout=10)
+
+        assert isinstance(result, DetachedCommandErrorResult)
+        assert result.error == "Shell background spawn did not return a pid"
+
+    def test_poll_returns_typed_exit_result(self):
+        env = MagicMock()
+        env.execute.side_effect = [
+            {"output": "done\n", "returncode": 0},
+            {"output": "1\n", "returncode": 0},
+            {"output": "0\n", "returncode": 0},
+        ]
+        adapter = ShellEnvironmentBackgroundAdapter(
+            env=env,
+            command="pytest -q",
+            session_id="proc_123",
+            pid=4321,
+            log_path="/tmp/hermes_bg_proc_123.log",
+            pid_path="/tmp/hermes_bg_proc_123.pid",
+        )
+
+        result = adapter.poll(timeout=10)
+
+        assert isinstance(result, DetachedCommandExitedResult)
+        assert result.exit_code == 0
+
+    def test_kill_returns_typed_error_when_pid_missing(self):
+        env = MagicMock()
+        env.execute.return_value = {"output": "", "returncode": 0}
+        adapter = ShellEnvironmentBackgroundAdapter(env=env, command="pytest -q", session_id="proc_123")
+
+        result = adapter.kill(timeout=10)
+
+        assert isinstance(result, DetachedCommandErrorResult)
+        assert result.error == "Shell background kill could not resolve pid"
 
     def test_spawn_via_env_falls_back_to_shell_emulation_without_native_hooks(self, registry):
         class _FallbackEnv:

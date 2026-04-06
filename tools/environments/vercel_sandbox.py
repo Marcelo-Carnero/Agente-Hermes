@@ -20,7 +20,13 @@ from typing import Any
 
 from hermes_constants import get_hermes_home
 from tools.credential_files import get_credential_file_mounts, iter_skills_files
-from tools.environments.base import BaseEnvironment
+from tools.environments.base import (
+    BaseEnvironment,
+    DetachedCommandExitedResult,
+    DetachedCommandKilledResult,
+    DetachedCommandRunningResult,
+    DetachedCommandSpawnResult,
+)
 from tools.interrupt import is_interrupted
 
 logger = logging.getLogger(__name__)
@@ -280,7 +286,7 @@ class VercelSandboxEnvironment(BaseEnvironment):
         *,
         cwd: str = "",
         timeout: int = 10,
-    ) -> dict:
+    ) -> DetachedCommandSpawnResult:
         prepared = self._prepare_shell_command(command)
         with self._lock:
             self._ensure_sandbox_ready()
@@ -291,41 +297,41 @@ class VercelSandboxEnvironment(BaseEnvironment):
                 cwd=self._resolve_cwd(cwd),
                 timeout=max(timeout, self.timeout),
             )
-        return {
-            "handle": VercelBackgroundHandle(
+        return DetachedCommandSpawnResult(
+            handle=VercelBackgroundHandle(
                 command=handle,
                 sandbox_id=getattr(self._sandbox, "sandbox_id", "") or getattr(getattr(self._sandbox, "sandbox", None), "id", ""),
                 command_id=getattr(handle, "cmd_id", ""),
             ),
-            "status": "running",
-            "output": "",
-        }
+            output="",
+        )
 
-    def poll_background_process(self, handle: VercelBackgroundHandle, *, timeout: int = 5) -> dict:
+    def poll_background_process(
+        self, handle: VercelBackgroundHandle, *, timeout: int = 5
+    ) -> DetachedCommandRunningResult | DetachedCommandExitedResult:
         del timeout
         current = self._sandbox.get_command(handle.command.cmd_id)
         exit_code = current.cmd.exit_code
         output = current.output()
         if exit_code is None:
-            return {"status": "running", "output": output}
-        return {
-            "status": "exited",
-            "exited": True,
-            "exit_code": exit_code,
-            "output": output,
-        }
+            return DetachedCommandRunningResult(output=output)
+        return DetachedCommandExitedResult(exit_code=exit_code, output=output)
 
-    def wait_background_process(self, handle: VercelBackgroundHandle, *, timeout: int = 5) -> dict:
+    def wait_background_process(
+        self, handle: VercelBackgroundHandle, *, timeout: int = 5
+    ) -> DetachedCommandRunningResult | DetachedCommandExitedResult:
         deadline = time.monotonic() + max(timeout, 1)
         while True:
             result = self.poll_background_process(handle, timeout=timeout)
-            if result.get("exited"):
+            if isinstance(result, DetachedCommandExitedResult):
                 return result
             if time.monotonic() >= deadline:
                 return result
             time.sleep(self._status_poll_seconds)
 
-    def kill_background_process(self, handle: VercelBackgroundHandle, *, timeout: int = 5) -> dict:
+    def kill_background_process(
+        self, handle: VercelBackgroundHandle, *, timeout: int = 5
+    ) -> DetachedCommandKilledResult:
         del timeout
         try:
             handle.command.kill()
@@ -335,12 +341,7 @@ class VercelSandboxEnvironment(BaseEnvironment):
             output = handle.command.output()
         except Exception:
             output = ""
-        return {
-            "status": "killed",
-            "exited": True,
-            "exit_code": -15,
-            "output": output,
-        }
+        return DetachedCommandKilledResult(output=output)
 
     def serialize_background_handle(self, handle: VercelBackgroundHandle) -> dict[str, Any]:
         sandbox_id = handle.sandbox_id or getattr(self._sandbox, "sandbox_id", "") or getattr(getattr(self._sandbox, "sandbox", None), "id", "")

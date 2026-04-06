@@ -39,11 +39,19 @@ import subprocess
 import threading
 import time
 import uuid
-
-_IS_WINDOWS = platform.system() == "Windows"
-from tools.environments.local import _find_shell, _sanitize_subprocess_env
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Protocol
+
+_IS_WINDOWS = platform.system() == "Windows"
+from tools.environments.base import (
+    DetachedCommandErrorResult,
+    DetachedCommandExitedResult,
+    DetachedCommandKilledResult,
+    DetachedCommandResult,
+    DetachedCommandRunningResult,
+    DetachedCommandSpawnResult,
+)
+from tools.environments.local import _find_shell, _sanitize_subprocess_env
 
 from hermes_cli.config import get_hermes_home
 
@@ -90,16 +98,16 @@ class ProcessSession:
 class BackgroundProcessAdapter(Protocol):
     """Common non-local background-process contract for all environment backends."""
 
-    def spawn(self, timeout: int) -> dict:
+    def spawn(self, timeout: int) -> DetachedCommandResult:
         """Start the detached process and return initial metadata/output."""
 
-    def poll(self, timeout: int) -> dict:
+    def poll(self, timeout: int) -> DetachedCommandResult:
         """Refresh status and output without blocking indefinitely."""
 
-    def wait(self, timeout: int) -> dict:
+    def wait(self, timeout: int) -> DetachedCommandResult:
         """Block for up to timeout seconds and return updated status/output."""
 
-    def kill(self, timeout: int) -> dict:
+    def kill(self, timeout: int) -> DetachedCommandResult:
         """Terminate the detached process and return final status/output."""
 
 
@@ -112,21 +120,35 @@ class NativeEnvironmentBackgroundAdapter:
     cwd: str
     handle: Any = None
 
-    def spawn(self, timeout: int) -> dict:
-        result = self.env.spawn_background_process(self.command, cwd=self.cwd, timeout=timeout)
-        self.handle = result.get("handle")
-        if self.handle is None:
-            raise ValueError("Native background spawn did not return a handle")
-        return result
+    def spawn(self, timeout: int) -> DetachedCommandResult:
+        try:
+            result = self.env.spawn_background_process(self.command, cwd=self.cwd, timeout=timeout)
+            self.handle = result.handle
+            if self.handle is None:
+                return DetachedCommandErrorResult(
+                    error="Native background spawn did not return a handle",
+                )
+            return result
+        except Exception as exc:
+            return DetachedCommandErrorResult(error=f"Native background spawn failed: {exc}")
 
-    def poll(self, timeout: int) -> dict:
-        return self.env.poll_background_process(self.handle, timeout=timeout)
+    def poll(self, timeout: int) -> DetachedCommandResult:
+        try:
+            return self.env.poll_background_process(self.handle, timeout=timeout)
+        except Exception as exc:
+            return DetachedCommandErrorResult(error=f"Native background poll failed: {exc}")
 
-    def wait(self, timeout: int) -> dict:
-        return self.env.wait_background_process(self.handle, timeout=timeout)
+    def wait(self, timeout: int) -> DetachedCommandResult:
+        try:
+            return self.env.wait_background_process(self.handle, timeout=timeout)
+        except Exception as exc:
+            return DetachedCommandErrorResult(error=f"Native background wait failed: {exc}")
 
-    def kill(self, timeout: int) -> dict:
-        return self.env.kill_background_process(self.handle, timeout=timeout)
+    def kill(self, timeout: int) -> DetachedCommandResult:
+        try:
+            return self.env.kill_background_process(self.handle, timeout=timeout)
+        except Exception as exc:
+            return DetachedCommandErrorResult(error=f"Native background kill failed: {exc}")
 
     def checkpoint_data(self) -> dict | None:
         serialize = getattr(self.env, "serialize_background_handle", None)
@@ -161,7 +183,7 @@ class ShellEnvironmentBackgroundAdapter:
     log_path: str = ""
     pid_path: str = ""
 
-    def spawn(self, timeout: int) -> dict:
+    def spawn(self, timeout: int) -> DetachedCommandResult:
         self.log_path = f"/tmp/hermes_bg_{self.session_id}.log"
         self.pid_path = f"/tmp/hermes_bg_{self.session_id}.pid"
         quoted_command = shlex.quote(self.command)
@@ -176,13 +198,14 @@ class ShellEnvironmentBackgroundAdapter:
             if line.isdigit():
                 self.pid = int(line)
                 break
-        return {
-            "status": "running",
-            "pid": self.pid,
-            "output": "",
-        }
+        if self.pid is None:
+            return DetachedCommandErrorResult(
+                error="Shell background spawn did not return a pid",
+                output=output,
+            )
+        return DetachedCommandSpawnResult(pid=self.pid, output="")
 
-    def poll(self, timeout: int) -> dict:
+    def poll(self, timeout: int) -> DetachedCommandResult:
         result = self.env.execute(f"cat {self.log_path} 2>/dev/null", timeout=max(timeout, 10))
         check = self.env.execute(
             f"kill -0 $(cat {self.pid_path} 2>/dev/null) 2>/dev/null; echo $?",
@@ -193,7 +216,7 @@ class ShellEnvironmentBackgroundAdapter:
         output = result.get("output", "")
 
         if running:
-            return {"status": "running", "pid": self.pid, "output": output}
+            return DetachedCommandRunningResult(pid=self.pid, output=output)
 
         exit_result = self.env.execute(
             f"wait $(cat {self.pid_path} 2>/dev/null) 2>/dev/null; echo $?",
@@ -204,30 +227,28 @@ class ShellEnvironmentBackgroundAdapter:
             exit_code = int(exit_str.splitlines()[-1].strip())
         except (ValueError, IndexError):
             exit_code = -1
-        return {
-            "status": "exited",
-            "exited": True,
-            "exit_code": exit_code,
-            "pid": self.pid,
-            "output": output,
-        }
+        if exit_code < 0:
+            return DetachedCommandErrorResult(
+                error="Shell background exit status could not be determined",
+                pid=self.pid,
+                output=output,
+            )
+        return DetachedCommandExitedResult(exit_code=exit_code, pid=self.pid, output=output)
 
-    def wait(self, timeout: int) -> dict:
+    def wait(self, timeout: int) -> DetachedCommandResult:
         return self.poll(timeout=timeout)
 
-    def kill(self, timeout: int) -> dict:
+    def kill(self, timeout: int) -> DetachedCommandResult:
         if self.pid is None:
             self.pid = self._read_pid(timeout=timeout)
+        if self.pid is None:
+            return DetachedCommandErrorResult(
+                error="Shell background kill could not resolve pid",
+            )
         if self.pid is not None:
             self.env.execute(f"kill {self.pid} 2>/dev/null", timeout=min(timeout, 5) or 5)
         output = self.env.execute(f"cat {self.log_path} 2>/dev/null", timeout=min(timeout, 5) or 5).get("output", "")
-        return {
-            "status": "killed",
-            "exited": True,
-            "exit_code": -15,
-            "pid": self.pid,
-            "output": output,
-        }
+        return DetachedCommandKilledResult(pid=self.pid, output=output)
 
     def _read_pid(self, timeout: int) -> Optional[int]:
         result = self.env.execute(f"cat {self.pid_path} 2>/dev/null", timeout=min(timeout, 5) or 5)
@@ -291,34 +312,31 @@ class ProcessRegistry:
             return NativeEnvironmentBackgroundAdapter(env=env, command=command, cwd=cwd or "")
         return ShellEnvironmentBackgroundAdapter(env=env, command=command, session_id=session_id)
 
-    def _sync_env_session_result(self, session: ProcessSession, result: Optional[dict]) -> None:
+    def _sync_env_session_result(self, session: ProcessSession, result: Optional[DetachedCommandResult]) -> None:
         """Merge an environment-backed adapter result into the tracked session state."""
         if not result:
             return
 
         with session._lock:
-            if result.get("pid") is not None:
-                session.pid = result["pid"]
+            if result.pid is not None:
+                session.pid = result.pid
 
-            full_output = result.get("output")
+            full_output = result.output
+            if full_output is None and isinstance(result, DetachedCommandErrorResult):
+                full_output = result.error
             if full_output is not None:
                 session.output_buffer = str(full_output)[-session.max_output_chars:]
-            else:
-                output_delta = result.get("output_delta")
-                if output_delta:
-                    session.output_buffer += str(output_delta)
-                    if len(session.output_buffer) > session.max_output_chars:
-                        session.output_buffer = session.output_buffer[-session.max_output_chars:]
+            elif result.output_delta:
+                session.output_buffer += str(result.output_delta)
+                if len(session.output_buffer) > session.max_output_chars:
+                    session.output_buffer = session.output_buffer[-session.max_output_chars:]
 
-            status = str(result.get("status", "")).lower()
-            exited = bool(result.get("exited"))
-            if status in {"exited", "completed", "failed", "killed"}:
-                exited = True
-
-            if result.get("exit_code") is not None:
-                session.exit_code = result["exit_code"]
-            if exited:
+            if isinstance(
+                result,
+                (DetachedCommandExitedResult, DetachedCommandKilledResult, DetachedCommandErrorResult),
+            ):
                 session.exited = True
+                session.exit_code = result.exit_code
 
         if session.exited:
             self._move_to_finished(session)

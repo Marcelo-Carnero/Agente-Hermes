@@ -1,9 +1,11 @@
 """Base class for all Hermes execution environment backends."""
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 from hermes_constants import get_hermes_home
 
@@ -21,6 +23,63 @@ def get_sandbox_dir() -> Path:
         p = get_hermes_home() / "sandboxes"
     p.mkdir(parents=True, exist_ok=True)
     return p
+
+
+@dataclass(frozen=True, kw_only=True)
+class _DetachedCommandOutputResult:
+    """Private shared fields for detached-command result variants."""
+
+    pid: int | None = None
+    output: str | None = None
+    output_delta: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class DetachedCommandSpawnResult(_DetachedCommandOutputResult):
+    """Initial result for a detached background command spawn."""
+
+    handle: Any = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class DetachedCommandRunningResult(_DetachedCommandOutputResult):
+    """Running-state result for a detached background command."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class _DetachedCommandTerminalResult(_DetachedCommandOutputResult):
+    """Private shared fields for terminal detached-command result variants."""
+
+    exit_code: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class DetachedCommandExitedResult(_DetachedCommandTerminalResult):
+    """Terminal result for a normally exited detached background command."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class DetachedCommandKilledResult(_DetachedCommandTerminalResult):
+    """Terminal result for a killed detached background command."""
+
+    exit_code: int = -15
+
+
+@dataclass(frozen=True, kw_only=True)
+class DetachedCommandErrorResult(_DetachedCommandTerminalResult):
+    """Terminal result for a detached background command failure."""
+
+    error: str
+    exit_code: int = -1
+
+
+DetachedCommandResult = (
+    DetachedCommandSpawnResult
+    | DetachedCommandRunningResult
+    | DetachedCommandExitedResult
+    | DetachedCommandKilledResult
+    | DetachedCommandErrorResult
+)
 
 
 class BaseEnvironment(ABC):

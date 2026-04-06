@@ -11,6 +11,12 @@ from types import SimpleNamespace
 import pytest
 
 from tools.env_passthrough import clear_env_passthrough, register_env_passthrough
+from tools.environments.base import (
+    DetachedCommandExitedResult,
+    DetachedCommandKilledResult,
+    DetachedCommandRunningResult,
+    DetachedCommandSpawnResult,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -402,24 +408,25 @@ class TestBackgroundProcesses:
         vercel_sdk.current._detached = running
 
         spawned = env.spawn_background_process("python server.py", cwd="/srv")
-        handle = spawned["handle"]
-        assert spawned["status"] == "running"
+        assert isinstance(spawned, DetachedCommandSpawnResult)
+        handle = spawned.handle
         forwarded_env = vercel_sdk.current.run_command_detached_calls[-1][3]
         assert forwarded_env[blocked_var] == "bg-secret"
         assert "OPENAI_API_KEY" not in forwarded_env
 
         poll_result = env.poll_background_process(handle)
-        assert poll_result["status"] == "running"
-        assert poll_result["output"] == "booting\n"
+        assert isinstance(poll_result, DetachedCommandRunningResult)
+        assert poll_result.output == "booting\n"
 
         running.cmd.exit_code = 0
         running._output = "booting\nready\n"
         monkeypatch.setattr("tools.environments.vercel_sandbox.time.sleep", lambda _s: None)
         wait_result = env.wait_background_process(handle, timeout=1)
-        assert wait_result["exit_code"] == 0
+        assert isinstance(wait_result, DetachedCommandExitedResult)
+        assert wait_result.exit_code == 0
 
         kill_result = env.kill_background_process(handle)
-        assert kill_result["status"] == "killed"
+        assert isinstance(kill_result, DetachedCommandKilledResult)
         assert running.kill_calls == 1
 
     def test_background_handle_includes_sandbox_and_command_identity(self, env, vercel_sdk):
@@ -427,7 +434,7 @@ class TestBackgroundProcesses:
         vercel_sdk.current._detached = running
 
         spawned = env.spawn_background_process("python server.py", cwd="/srv")
-        handle = spawned["handle"]
+        handle = spawned.handle
 
         assert handle.sandbox_id == "sb_123"
         assert handle.command_id == "cmd_bg"
@@ -435,7 +442,7 @@ class TestBackgroundProcesses:
     def test_serialize_background_handle_captures_recovery_metadata(self, env, vercel_sdk):
         running = _FakeCommand("cmd_bg", exit_code=None, output="booting\n")
         vercel_sdk.current._detached = running
-        handle = env.spawn_background_process("python server.py", cwd="/srv")["handle"]
+        handle = env.spawn_background_process("python server.py", cwd="/srv").handle
 
         checkpoint = env.serialize_background_handle(handle)
 
