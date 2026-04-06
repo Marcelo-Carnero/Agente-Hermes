@@ -1439,6 +1439,8 @@ class TestRunConversation:
         resp = _mock_response(content="Final answer", finish_reason="stop")
         agent.client.chat.completions.create.return_value = resp
         agent._memory_manager = MagicMock()
+        agent._memory_manager.prefetch_all.return_value = ""
+        agent._memory_manager.build_system_prompt.return_value = ""
         agent.user_id = "u1"
         agent.user_name = "Alice"
         with (
