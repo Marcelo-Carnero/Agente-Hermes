@@ -310,5 +310,3 @@ class TestSearchHints:
         assert "[Hint:" in raw
         assert "offset=100" in raw
 
-
-

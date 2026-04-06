@@ -14,6 +14,10 @@ def _clear_terminal_env(monkeypatch):
         "TERMINAL_SSH_USER",
         "MODAL_TOKEN_ID",
         "MODAL_TOKEN_SECRET",
+        "VERCEL_OIDC_TOKEN",
+        "VERCEL_PROJECT_ID",
+        "VERCEL_TEAM_ID",
+        "VERCEL_TOKEN",
         "HOME",
         "USERPROFILE",
     ]
@@ -173,3 +177,4 @@ def test_modal_backend_managed_mode_without_feature_flag_logs_clear_error(monkey
         "HERMES_ENABLE_NOUS_MANAGED_TOOLS is not enabled" in record.getMessage()
         for record in caplog.records
     )
+

@@ -272,6 +272,7 @@ class TestRootLevelProviderOverride:
 
         assert cfg["model"]["provider"] == "openrouter"
 
+
     def test_root_provider_ignored_when_default_model_provider_exists(self, tmp_path, monkeypatch):
         """Even when model.provider is the default 'auto', root-level provider is ignored."""
         import yaml

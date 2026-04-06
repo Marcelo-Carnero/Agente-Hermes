@@ -1,9 +1,13 @@
 """Base class for all Hermes execution environment backends."""
 
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 from hermes_constants import get_hermes_home
 
@@ -21,6 +25,83 @@ def get_sandbox_dir() -> Path:
         p = get_hermes_home() / "sandboxes"
     p.mkdir(parents=True, exist_ok=True)
     return p
+
+
+@dataclass(frozen=True, kw_only=True)
+class _DetachedCommandOutputResult:
+    """Private shared fields for detached-command result variants."""
+
+    pid: int | None = None
+    output: str | None = None
+    output_delta: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class DetachedCommandSpawnResult(_DetachedCommandOutputResult):
+    """Initial result for a detached background command spawn."""
+
+    handle: Any = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class DetachedCommandRunningResult(_DetachedCommandOutputResult):
+    """Running-state result for a detached background command."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class _DetachedCommandTerminalResult(_DetachedCommandOutputResult):
+    """Private shared fields for terminal detached-command result variants."""
+
+    exit_code: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class DetachedCommandExitedResult(_DetachedCommandTerminalResult):
+    """Terminal result for a normally exited detached background command."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class DetachedCommandKilledResult(_DetachedCommandTerminalResult):
+    """Terminal result for a killed detached background command."""
+
+    exit_code: int = -15
+
+
+@dataclass(frozen=True, kw_only=True)
+class DetachedCommandErrorResult(_DetachedCommandTerminalResult):
+    """Terminal result for a detached background command failure."""
+
+    error: str
+    exit_code: int = -1
+
+
+DetachedCommandResult = (
+    DetachedCommandSpawnResult
+    | DetachedCommandRunningResult
+    | DetachedCommandExitedResult
+    | DetachedCommandKilledResult
+    | DetachedCommandErrorResult
+)
+
+
+@dataclass(frozen=True)
+class BackendBackgroundCheckpoint:
+    """Parsed backend-owned background checkpoint shared across backends."""
+
+    backend: str
+    command: str
+
+    def to_json(self) -> dict[str, Any]:
+        """Serialize the parsed checkpoint back to JSON."""
+        return {"backend": self.backend, "command": self.command}
+
+
+def get_backend_background_checkpoint_backend(payload: Any) -> str | None:
+    """Return the backend discriminator for a raw checkpoint payload."""
+    if not isinstance(payload, dict):
+        return None
+    backend = payload.get("backend")
+    return backend if isinstance(backend, str) and backend else None
 
 
 class BaseEnvironment(ABC):
@@ -50,6 +131,39 @@ class BaseEnvironment(ABC):
     def stop(self):
         """Alias for cleanup (compat with older callers)."""
         self.cleanup()
+
+    def create_background_process_adapter(
+        self,
+        *,
+        command: str,
+        session_id: str,
+        cwd: str | None,
+    ) -> BackgroundProcessAdapter:
+        """Build the detached-process adapter for this environment backend."""
+        from tools.background_process_adapters import ShellEnvironmentBackgroundAdapter
+
+        return ShellEnvironmentBackgroundAdapter(
+            env=self,
+            command=command,
+            session_id=session_id,
+        )
+
+    @classmethod
+    def parse_background_checkpoint(cls, payload: Any) -> BackendBackgroundCheckpoint:
+        """Parse backend-owned checkpoint JSON into a structured model."""
+        raise ValueError(
+            f"Background-process checkpoint parsing is not supported for backend {cls.__name__}"
+        )
+
+    @classmethod
+    def recover_background_session(
+        cls,
+        checkpoint: BackendBackgroundCheckpoint,
+    ) -> tuple[BaseEnvironment, BackgroundProcessAdapter]:
+        """Recover a background-process environment/adapter pair from checkpoint metadata."""
+        raise ValueError(
+            f"Background-process recovery is not supported for backend {cls.__name__}"
+        )
 
     def __del__(self):
         try:
