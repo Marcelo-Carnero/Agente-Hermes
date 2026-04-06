@@ -15,11 +15,13 @@ from tools.environments.base import (
     DetachedCommandSpawnResult,
 )
 from tools.environments.local import _HERMES_PROVIDER_ENV_FORCE_PREFIX
-from tools.process_registry import (
+from tools.background_process_adapters import (
     NativeEnvironmentBackgroundAdapter,
+    ShellEnvironmentBackgroundAdapter,
+)
+from tools.process_registry import (
     ProcessRegistry,
     ProcessSession,
-    ShellEnvironmentBackgroundAdapter,
     MAX_OUTPUT_CHARS,
     FINISHED_TTL_SECONDS,
     MAX_PROCESSES,
@@ -583,9 +585,8 @@ class TestCheckpoint:
             handle="cmd_123",
         )
         with patch("tools.process_registry.CHECKPOINT_PATH", checkpoint), \
-            patch.object(
-                NativeEnvironmentBackgroundAdapter,
-                "recover_from_checkpoint",
+            patch(
+                "tools.process_registry.recover_background_process_adapter",
                 return_value=recovered_adapter,
             ) as recover_mock:
             recovered = registry.recover_from_checkpoint()
