@@ -380,6 +380,7 @@ DEFAULT_CONFIG = {
         "skin": "default",
         "tool_progress_command": False,  # Enable /verbose command in messaging gateway
         "tool_preview_length": 0,  # Max chars for tool call previews (0 = no limit, show full paths/commands)
+        "gateway_timestamp": True,  # Inject [Current time: ...] into every gateway message
     },
 
     # Privacy settings
