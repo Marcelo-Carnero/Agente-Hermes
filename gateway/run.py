@@ -1650,6 +1650,13 @@ class GatewayRunner:
             adapter.gateway_runner = self  # For cross-platform delivery
             return adapter
 
+        elif platform == Platform.LINEAR:
+            from gateway.platforms.linear import LinearAdapter, check_linear_requirements
+            if not check_linear_requirements():
+                logger.warning("Linear: missing LINEAR_API_KEY or LINEAR_WEBHOOK_SECRET")
+                return None
+            return LinearAdapter(config)
+
         return None
     
     def _is_user_authorized(self, source: SessionSource) -> bool:
@@ -1668,7 +1675,8 @@ class GatewayRunner:
         # connection, so HA events are always authorized.
         # Webhook events are authenticated via HMAC signature validation in
         # the adapter itself — no user allowlist applies.
-        if source.platform in (Platform.HOMEASSISTANT, Platform.WEBHOOK):
+        # Linear events are authenticated via webhook HMAC — same as webhooks.
+        if source.platform in (Platform.HOMEASSISTANT, Platform.WEBHOOK, Platform.LINEAR):
             return True
 
         user_id = source.user_id
@@ -1688,6 +1696,7 @@ class GatewayRunner:
             Platform.DINGTALK: "DINGTALK_ALLOWED_USERS",
             Platform.FEISHU: "FEISHU_ALLOWED_USERS",
             Platform.WECOM: "WECOM_ALLOWED_USERS",
+            Platform.LINEAR: "LINEAR_ALLOWED_USERS",
         }
         platform_allow_all_map = {
             Platform.TELEGRAM: "TELEGRAM_ALLOW_ALL_USERS",
@@ -1702,6 +1711,7 @@ class GatewayRunner:
             Platform.DINGTALK: "DINGTALK_ALLOW_ALL_USERS",
             Platform.FEISHU: "FEISHU_ALLOW_ALL_USERS",
             Platform.WECOM: "WECOM_ALLOW_ALL_USERS",
+            Platform.LINEAR: "LINEAR_ALLOW_ALL_USERS",
         }
 
         # Per-platform allow-all flag (e.g., DISCORD_ALLOW_ALL_USERS=true)
