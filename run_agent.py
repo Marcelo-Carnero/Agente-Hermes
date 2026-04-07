@@ -6928,6 +6928,19 @@ class AIAgent:
                 _should_review_memory = True
                 self._turns_since_memory = 0
 
+        # ── Workspace RAG context (turn-scoped, cache-safe) ──
+        # Appends relevant workspace chunks to this turn's user message only.
+        # Never touches the system prompt or cached prefix.
+        try:
+            from agent.workspace import workspace_context_for_turn
+            _ws_ctx = workspace_context_for_turn(user_message, conversation_history=messages)
+            if _ws_ctx:
+                user_message = user_message + "\n\n" + _ws_ctx
+        except (ImportError, FileNotFoundError, OSError):
+            pass  # graceful degradation — workspace not configured or deps missing
+        except Exception:
+            logger.debug("workspace context retrieval failed", exc_info=True)
+
         # Add user message
         user_msg = {"role": "user", "content": user_message}
         messages.append(user_msg)
