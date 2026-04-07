@@ -252,6 +252,27 @@ _PROVIDER_MODELS: dict[str, list[str]] = {
         "kimi-k2.5",
         "MiniMax-M2.5",
     ],
+    "deepinfra": [
+        "zai-org/GLM-5",
+        "MiniMaxAI/MiniMax-M2.5",
+        "openai/gpt-oss-120b",
+        "moonshotai/Kimi-K2.5",
+        "deepseek-ai/DeepSeek-V3.2",
+        "deepseek-ai/DeepSeek-V3-0324",
+        "zai-org/GLM-4.7-Flash",
+        "mistralai/Mistral-Nemo-Instruct-2407",
+        "Qwen/Qwen3-Coder-480B-A35B-Instruct",
+        "Qwen/Qwen3-235B-A22B-Thinking-2507",
+        "Qwen/Qwen3-235B-A22B-Instruct-2507",
+        "deepseek-ai/DeepSeek-V3.1-Terminus",
+        "zai-org/GLM-4.7",
+        "moonshotai/Kimi-K2-Instruct-0905",
+        "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B",
+        "nvidia/Nemotron-3-Nano-30B-A3B",
+        "ByteDance/Seed-2.0-mini",
+        "stepfun-ai/Step-3.5-Flash",
+        "openai/gpt-oss-20b",
+    ],
     # Curated HF model list — only agentic models that map to OpenRouter defaults.
     "huggingface": [
         "Qwen/Qwen3.5-397B-A17B",
@@ -480,6 +501,7 @@ _PROVIDER_LABELS = {
     "kilocode": "Kilo Code",
     "alibaba": "Alibaba Cloud (DashScope)",
     "huggingface": "Hugging Face",
+    "deepinfra": "DeepInfra",
     "custom": "Custom endpoint",
 }
 
@@ -521,6 +543,7 @@ _PROVIDER_ALIASES = {
     "hf": "huggingface",
     "hugging-face": "huggingface",
     "huggingface-hub": "huggingface",
+    "deep-infra": "deepinfra",
 }
 
 
@@ -761,7 +784,7 @@ def list_available_providers() -> list[dict[str, str]]:
     # Canonical providers in display order
     _PROVIDER_ORDER = [
         "openrouter", "nous", "openai-codex", "copilot", "copilot-acp",
-        "gemini", "huggingface",
+        "gemini", "huggingface", "deepinfra",
         "zai", "kimi-coding", "minimax", "minimax-cn", "kilocode", "anthropic", "alibaba",
         "opencode-zen", "opencode-go",
         "ai-gateway", "deepseek", "custom",
