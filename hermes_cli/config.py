@@ -2321,7 +2321,9 @@ def show_config():
         daytona_key = get_env_value('DAYTONA_API_KEY')
         print(f"  API key:      {'configured' if daytona_key else '(not set)'}")
     elif terminal.get('backend') == 'vercel_sandbox':
-        print(f"  Runtime:      {terminal.get('vercel_runtime', 'node22')}")
+        print(
+            f"  Runtime:      {terminal.get('vercel_runtime', DEFAULT_CONFIG['terminal']['vercel_runtime'])}"
+        )
         vercel_oidc = get_env_value('VERCEL_OIDC_TOKEN')
         vercel_token = get_env_value('VERCEL_TOKEN')
         vercel_project = get_env_value('VERCEL_PROJECT_ID')
