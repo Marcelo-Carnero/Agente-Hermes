@@ -239,8 +239,8 @@ class TestSQLiteMemoryPlugin:
         assert mgr.has_tool("sqlite_recall")
         assert not mgr.has_tool("memory")  # builtin doesn't register this
 
-    def test_second_external_plugin_rejected(self):
-        """Only one external memory provider is allowed at a time."""
+    def test_multiple_external_plugins_accepted(self):
+        """Multiple external memory providers can run simultaneously."""
         mgr = MemoryManager()
         p1 = SQLiteMemoryProvider()
         p2 = SQLiteMemoryProvider()
@@ -250,11 +250,11 @@ class TestSQLiteMemoryPlugin:
         type(p2).name = property(lambda self: getattr(self, '_name_override', 'sqlite_memory'))
 
         mgr.add_provider(p1)
-        mgr.add_provider(p2)  # should be rejected
+        mgr.add_provider(p2)
 
-        # Only p1 was accepted
-        assert len(mgr.providers) == 1
-        assert mgr.provider_names == ["sqlite_memory"]
+        # Both accepted
+        assert len(mgr.providers) == 2
+        assert mgr.provider_names == ["sqlite_memory", "sqlite_memory_2"]
 
         # Restore class
         type(p2).name = original_name
