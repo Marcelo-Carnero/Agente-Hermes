@@ -63,6 +63,7 @@ class Platform(Enum):
     WEBHOOK = "webhook"
     FEISHU = "feishu"
     WECOM = "wecom"
+    HUB = "hub"   # Slate Agent Hub — agent-to-agent messaging
 
 
 @dataclass
@@ -286,6 +287,9 @@ class GatewayConfig:
                 connected.append(platform)
             # WeCom uses extra dict for bot credentials
             elif platform == Platform.WECOM and config.extra.get("bot_id"):
+                connected.append(platform)
+            # Hub uses extra dict for agent credentials (agent_id + agent_secret)
+            elif platform == Platform.HUB and config.extra.get("agent_secret"):
                 connected.append(platform)
         return connected
     
@@ -925,6 +929,31 @@ def _apply_env_overrides(config: GatewayConfig) -> None:
                 platform=Platform.WECOM,
                 chat_id=wecom_home,
                 name=os.getenv("WECOM_HOME_CHANNEL_NAME", "Home"),
+            )
+
+    # Hub (Slate Agent Hub — agent-to-agent messaging)
+    hub_agent_id = os.getenv("HUB_AGENT_ID")
+    hub_agent_secret = os.getenv("HUB_AGENT_SECRET")
+    if hub_agent_id and hub_agent_secret:
+        if Platform.HUB not in config.platforms:
+            config.platforms[Platform.HUB] = PlatformConfig()
+        config.platforms[Platform.HUB].enabled = True
+        config.platforms[Platform.HUB].extra.update({
+            "agent_id": hub_agent_id,
+            "agent_secret": hub_agent_secret,
+        })
+        hub_ws_url = os.getenv("HUB_WS_URL")
+        if hub_ws_url:
+            config.platforms[Platform.HUB].extra["ws_url"] = hub_ws_url
+        hub_api_base = os.getenv("HUB_API_BASE")
+        if hub_api_base:
+            config.platforms[Platform.HUB].extra["api_base"] = hub_api_base
+        hub_home = os.getenv("HUB_HOME_CHANNEL")
+        if hub_home:
+            config.platforms[Platform.HUB].home_channel = HomeChannel(
+                platform=Platform.HUB,
+                chat_id=hub_home,
+                name=os.getenv("HUB_HOME_CHANNEL_NAME", "Hub"),
             )
 
     # Session settings
