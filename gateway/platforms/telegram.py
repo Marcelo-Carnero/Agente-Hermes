@@ -1956,6 +1956,14 @@ class TelegramAdapter(BasePlatformAdapter):
         if not self._should_process_message(update.message):
             return
 
+        # Optional: React to incoming messages
+        react_emoji = self.config.extra.get("react_emoji")
+        if react_emoji and isinstance(react_emoji, str):
+            try:
+                await update.message.set_reaction(reaction=react_emoji)
+            except Exception as e:
+                logger.debug("[%s] Failed to set reaction: %s", self.name, e)
+
         event = self._build_message_event(update.message, MessageType.TEXT)
         event.text = self._clean_bot_trigger_text(event.text)
         self._enqueue_text_event(event)
