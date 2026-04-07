@@ -197,6 +197,7 @@ def _deliver_result(job: dict, content: str, adapters=None, loop=None) -> None:
         "dingtalk": Platform.DINGTALK,
         "feishu": Platform.FEISHU,
         "wecom": Platform.WECOM,
+        "zalo": Platform.ZALO,
         "email": Platform.EMAIL,
         "sms": Platform.SMS,
     }

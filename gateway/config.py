@@ -63,6 +63,7 @@ class Platform(Enum):
     WEBHOOK = "webhook"
     FEISHU = "feishu"
     WECOM = "wecom"
+    ZALO = "zalo"
 
 
 @dataclass
@@ -286,6 +287,8 @@ class GatewayConfig:
                 connected.append(platform)
             # WeCom uses extra dict for bot credentials
             elif platform == Platform.WECOM and config.extra.get("bot_id"):
+                connected.append(platform)
+            elif platform == Platform.ZALO and config.token:
                 connected.append(platform)
         return connected
     
@@ -926,6 +929,47 @@ def _apply_env_overrides(config: GatewayConfig) -> None:
                 chat_id=wecom_home,
                 name=os.getenv("WECOM_HOME_CHANNEL_NAME", "Home"),
             )
+
+    # Zalo Bot Platform (https://bot.zapps.me/docs/ — not Zalo OA)
+    zalo_token = os.getenv("ZALO_BOT_TOKEN")
+    if zalo_token:
+        if Platform.ZALO not in config.platforms:
+            config.platforms[Platform.ZALO] = PlatformConfig()
+        config.platforms[Platform.ZALO].enabled = True
+        config.platforms[Platform.ZALO].token = zalo_token
+    zalo_home = os.getenv("ZALO_HOME_CHANNEL")
+    if zalo_home and Platform.ZALO in config.platforms:
+        config.platforms[Platform.ZALO].home_channel = HomeChannel(
+            platform=Platform.ZALO,
+            chat_id=zalo_home,
+            name=os.getenv("ZALO_HOME_CHANNEL_NAME", "Home"),
+        )
+
+    # Zalo Bot: polling vs webhook (extra keys; see website docs)
+    if Platform.ZALO in config.platforms:
+        zc = config.platforms[Platform.ZALO]
+        zextra = zc.extra
+        zcm = os.getenv("ZALO_CONNECTION_MODE", "").strip().lower()
+        if zcm in ("polling", "webhook"):
+            zextra["connection_mode"] = zcm
+        zpu = os.getenv("ZALO_WEBHOOK_PUBLIC_URL", "").strip()
+        if zpu:
+            zextra["webhook_public_url"] = zpu
+        zsec = os.getenv("ZALO_WEBHOOK_SECRET", "").strip()
+        if zsec:
+            zextra["webhook_secret"] = zsec
+        zwh = os.getenv("ZALO_WEBHOOK_HOST", "").strip()
+        if zwh:
+            zextra["webhook_host"] = zwh
+        zwp = os.getenv("ZALO_WEBHOOK_PORT", "").strip()
+        if zwp:
+            try:
+                zextra["webhook_port"] = int(zwp)
+            except ValueError:
+                pass
+        zwpath = os.getenv("ZALO_WEBHOOK_PATH", "").strip()
+        if zwpath:
+            zextra["webhook_path"] = zwpath
 
     # Session settings
     idle_minutes = os.getenv("SESSION_IDLE_MINUTES")
