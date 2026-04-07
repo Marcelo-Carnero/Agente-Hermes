@@ -1285,6 +1285,9 @@ class HermesCLI:
             not _config_model or _config_model == _DEFAULT_CONFIG_MODEL
         )
 
+        # Read model.max_tokens from config (output token limit for the LLM).
+        self.max_tokens = (_model_config.get("max_tokens") if isinstance(_model_config, dict) else None)
+
         self._explicit_api_key = api_key
         self._explicit_base_url = base_url
 
@@ -2352,6 +2355,7 @@ class HermesCLI:
                 tool_complete_callback=self._on_tool_complete if self._inline_diffs_enabled else None,
                 stream_delta_callback=self._stream_delta if self.streaming_enabled else None,
                 tool_gen_callback=self._on_tool_gen_start if self.streaming_enabled else None,
+                max_tokens=self.max_tokens,
             )
             # Store reference for atexit memory provider shutdown
             global _active_agent_ref
@@ -4705,6 +4709,7 @@ class HermesCLI:
                     provider_require_parameters=self._provider_require_params,
                     provider_data_collection=self._provider_data_collection,
                     fallback_model=self._fallback_model,
+                    max_tokens=self.max_tokens,
                 )
                 # Silence raw spinner; route thinking through TUI widget when no foreground agent is active.
                 bg_agent._print_fn = lambda *_a, **_kw: None
@@ -4844,6 +4849,7 @@ class HermesCLI:
                     skip_memory=True,
                     skip_context_files=True,
                     persist_session=False,
+                    max_tokens=self.max_tokens,
                 )
 
                 btw_prompt = (
