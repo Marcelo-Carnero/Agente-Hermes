@@ -692,12 +692,18 @@ class MatrixAdapter(BasePlatformAdapter):
             filename=filename,
             filesize=len(data),
         )
-        if not isinstance(resp, nio.UploadResponse):
+        mxc_url = getattr(resp, "content_uri", None)
+        try:
+            upload_ok = isinstance(resp, nio.UploadResponse)
+        except TypeError:
+            # Some environments/tests can expose a non-type UploadResponse symbol.
+            # Fall back to the actual success payload we need from upload().
+            upload_ok = bool(mxc_url)
+
+        if not upload_ok:
             err = getattr(resp, "message", str(resp))
             logger.error("Matrix: upload failed: %s", err)
             return SendResult(success=False, error=err)
-
-        mxc_url = resp.content_uri
 
         # Build media message content.
         msg_content: Dict[str, Any] = {
@@ -728,8 +734,16 @@ class MatrixAdapter(BasePlatformAdapter):
             msg_content["m.relates_to"] = relates_to
 
         resp2 = await self._client.room_send(room_id, "m.room.message", msg_content)
-        if isinstance(resp2, nio.RoomSendResponse):
-            return SendResult(success=True, message_id=resp2.event_id)
+        event_id = getattr(resp2, "event_id", None)
+        try:
+            send_ok = isinstance(resp2, nio.RoomSendResponse)
+        except TypeError:
+            # Some environments/tests can expose a non-type RoomSendResponse symbol.
+            # Fall back to the success payload returned by room_send().
+            send_ok = bool(event_id)
+
+        if send_ok:
+            return SendResult(success=True, message_id=event_id)
         return SendResult(success=False, error=getattr(resp2, "message", str(resp2)))
 
     async def _send_local_file(
