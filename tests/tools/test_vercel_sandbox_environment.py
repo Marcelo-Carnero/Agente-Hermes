@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from tools.env_passthrough import clear_env_passthrough, register_env_passthrough
-from tools.environments.base import (
+from tools.environments.background_contracts import (
     DetachedCommandExitedResult,
     DetachedCommandKilledResult,
     DetachedCommandRunningResult,

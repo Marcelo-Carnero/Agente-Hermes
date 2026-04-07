@@ -43,7 +43,7 @@ from typing import Any, Dict, List, Optional
 
 _IS_WINDOWS = platform.system() == "Windows"
 from tools.background_supervisor import BackgroundSupervisor
-from tools.environments.base import (
+from tools.environments.background_contracts import (
     DetachedCommandErrorResult,
     DetachedCommandExitedResult,
     DetachedCommandKilledResult,
@@ -52,6 +52,9 @@ from tools.environments.base import (
 )
 from tools.environments.local import _find_shell, _sanitize_subprocess_env
 from tools.environments.local import LocalEnvironment
+from tools.environments.recovery_registry import (
+    get_environment_class_for_background_backend,
+)
 
 from hermes_cli.config import get_hermes_home
 
@@ -781,25 +784,7 @@ class ProcessRegistry:
             backend = get_backend_background_checkpoint_backend(raw_background_checkpoint)
             if backend:
                 try:
-                    from tools.environments.daytona import DaytonaEnvironment
-                    from tools.environments.docker import DockerEnvironment
-                    from tools.environments.managed_modal import ManagedModalEnvironment
-                    from tools.environments.modal import ModalEnvironment
-                    from tools.environments.singularity import SingularityEnvironment
-                    from tools.environments.ssh import SSHEnvironment
-                    from tools.environments.vercel_sandbox import VercelSandboxEnvironment
-
-                    env_cls_by_backend = {
-                        "local": LocalEnvironment,
-                        "docker": DockerEnvironment,
-                        "singularity": SingularityEnvironment,
-                        "ssh": SSHEnvironment,
-                        "modal": ModalEnvironment,
-                        "managed_modal": ManagedModalEnvironment,
-                        "daytona": DaytonaEnvironment,
-                        "vercel_sandbox": VercelSandboxEnvironment,
-                    }
-                    env_cls = env_cls_by_backend.get(backend)
+                    env_cls = get_environment_class_for_background_backend(backend)
                     if env_cls is None:
                         raise ValueError(
                             f"Unsupported background checkpoint backend: {backend}"

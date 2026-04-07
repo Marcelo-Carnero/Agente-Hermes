@@ -7,7 +7,7 @@ import pytest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from tools.environments.base import (
+from tools.environments.background_contracts import (
     DetachedCommandExitedResult,
     DetachedCommandKilledResult,
     DetachedCommandRunningResult,
@@ -628,7 +628,7 @@ class TestCheckpoint:
         recovered_env = recovered_adapter.env
         with patch("tools.process_registry.CHECKPOINT_PATH", checkpoint), \
             patch(
-                "tools.environments.vercel_sandbox.VercelSandboxEnvironment.recover_background_session",
+                "tools.environments.recovery_registry.VercelSandboxEnvironment.recover_background_session",
                 return_value=(recovered_env, recovered_adapter),
             ) as recover_mock:
             recovered = registry.recover_from_checkpoint()

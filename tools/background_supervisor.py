@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Optional
 
-from tools.environments.base import DetachedCommandResult
+from tools.environments.background_contracts import DetachedCommandResult
 
 if TYPE_CHECKING:
     from tools.process_registry import ProcessSession

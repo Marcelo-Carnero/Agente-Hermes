@@ -21,16 +21,16 @@ from typing import Any
 
 from hermes_constants import get_hermes_home
 from tools.credential_files import get_credential_file_mounts, iter_skills_files
-from tools.environments.base import (
-    BaseEnvironment,
+from tools.environments.background_contracts import (
+    BackendBackgroundCheckpoint,
     DetachedCommandErrorResult,
     DetachedCommandExitedResult,
     DetachedCommandKilledResult,
     DetachedCommandResult,
     DetachedCommandRunningResult,
     DetachedCommandSpawnResult,
-    BackendBackgroundCheckpoint,
 )
+from tools.environments.base import BaseEnvironment
 from tools.interrupt import is_interrupted
 
 logger = logging.getLogger(__name__)
