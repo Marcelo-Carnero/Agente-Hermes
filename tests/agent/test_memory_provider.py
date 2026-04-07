@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 from agent.memory_provider import MemoryProvider
 from agent.memory_manager import MemoryManager
 from agent.builtin_memory_provider import BuiltinMemoryProvider
+from plugins.memory.keep import KeepMemoryProvider
 
 
 # ---------------------------------------------------------------------------
@@ -54,8 +55,18 @@ class FakeMemoryProvider(MemoryProvider):
     def queue_prefetch(self, query, *, session_id=""):
         self.queued_prefetches.append(query)
 
-    def sync_turn(self, user_content, assistant_content, *, session_id=""):
-        self.synced_turns.append((user_content, assistant_content))
+    def sync_turn(
+        self,
+        user_content,
+        assistant_content,
+        *,
+        session_id="",
+        user_id="",
+        user_name="",
+    ):
+        self.synced_turns.append(
+            (user_content, assistant_content, session_id, user_id, user_name)
+        )
 
     def get_tool_schemas(self):
         return self._tools
@@ -227,9 +238,34 @@ class TestMemoryManager:
         mgr.add_provider(p1)
         mgr.add_provider(p2)
 
-        mgr.sync_all("user msg", "assistant msg")
-        assert p1.synced_turns == [("user msg", "assistant msg")]
-        assert p2.synced_turns == [("user msg", "assistant msg")]
+        mgr.sync_all(
+            "user msg",
+            "assistant msg",
+            session_id="s1",
+            user_id="u1",
+            user_name="Alice",
+        )
+        assert p1.synced_turns == [("user msg", "assistant msg", "s1", "u1", "Alice")]
+        assert p2.synced_turns == [("user msg", "assistant msg", "s1", "u1", "Alice")]
+
+    def test_sync_all_falls_back_for_legacy_provider_signature(self):
+        mgr = MemoryManager()
+
+        class LegacyProvider(FakeMemoryProvider):
+            def sync_turn(self, user_content, assistant_content, *, session_id=""):
+                self.synced_turns.append((user_content, assistant_content, session_id))
+
+        p = LegacyProvider("legacy")
+        mgr.add_provider(p)
+
+        mgr.sync_all(
+            "user msg",
+            "assistant msg",
+            session_id="s1",
+            user_id="u1",
+            user_name="Alice",
+        )
+        assert p.synced_turns == [("user msg", "assistant msg", "s1")]
 
     def test_sync_failure_doesnt_block_others(self):
         """If one provider's sync fails, others still run."""
@@ -242,7 +278,7 @@ class TestMemoryManager:
 
         mgr.sync_all("user", "assistant")
         # p1 failed but p2 still synced
-        assert p2.synced_turns == [("user", "assistant")]
+        assert p2.synced_turns == [("user", "assistant", "", "", "")]
 
     # -- Tool routing -------------------------------------------------------
 
@@ -524,6 +560,81 @@ class TestSingleProviderGating:
 
         assert mgr.provider_names == ["builtin"]
 
+
+class TestKeepPluginCompatibility:
+    def test_keep_flow_hoists_flattened_args_into_params(self):
+        provider = KeepMemoryProvider()
+        captured = {}
+
+        class Impl:
+            def handle_tool_call(self, tool_name, args, **kwargs):
+                captured["tool_name"] = tool_name
+                captured["args"] = args
+                return '{"ok": true}'
+
+        provider._impl = Impl()
+
+        result = provider.handle_tool_call(
+            "keep_flow",
+            {"state": "get", "id": ".library", "include_hidden": True},
+        )
+
+        assert json.loads(result) == {"ok": True}
+        assert captured["tool_name"] == "keep_flow"
+        assert captured["args"]["params"] == {
+            "id": ".library",
+            "include_hidden": True,
+        }
+
+    def test_keep_flow_parses_json_string_params(self):
+        provider = KeepMemoryProvider()
+        captured = {}
+
+        class Impl:
+            def handle_tool_call(self, tool_name, args, **kwargs):
+                captured["args"] = args
+                return '{"ok": true}'
+
+        provider._impl = Impl()
+
+        provider.handle_tool_call(
+            "keep_flow",
+            {"state": "get", "params": '{"id": ".library/mn61"}'},
+        )
+
+        assert captured["args"]["params"] == {"id": ".library/mn61"}
+
+    def test_keep_flow_reports_invalid_json_string_params(self):
+        provider = KeepMemoryProvider()
+        provider._impl = object()
+
+        result = json.loads(provider.handle_tool_call(
+            "keep_flow",
+            {"state": "get", "params": '{"id": '},
+        ))
+
+        assert "error" in result
+        assert "JSON object" in result["error"]
+
+    def test_keep_flow_does_not_hoist_unknown_top_level_keys(self):
+        provider = KeepMemoryProvider()
+        captured = {}
+
+        class Impl:
+            def handle_tool_call(self, tool_name, args, **kwargs):
+                captured["args"] = args
+                return '{"ok": true}'
+
+        provider._impl = Impl()
+
+        provider.handle_tool_call(
+            "keep_flow",
+            {"state": "get", "id": ".library", "unexpected": "value"},
+        )
+
+        assert captured["args"]["params"] == {"id": ".library"}
+        assert "unexpected" in captured["args"]
+        assert "unexpected" not in captured["args"]["params"]
 
 class TestPluginMemoryDiscovery:
     """Memory providers are discovered from plugins/memory/ directory."""
