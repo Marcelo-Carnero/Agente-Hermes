@@ -126,13 +126,13 @@ def is_stt_enabled(stt_config: Optional[dict] = None) -> bool:
     return is_truthy_value(enabled, default=True)
 
 
-def _has_openai_audio_backend() -> bool:
-    """Return True when OpenAI audio can use config credentials, env credentials, or the managed gateway."""
-    try:
-        _resolve_openai_audio_client_config()
-        return True
-    except ValueError:
-        return False
+def _resolve_openai_api_key() -> str:
+    """Return only the voice-tools OpenAI key for STT.
+
+    STT OpenAI usage is intentionally isolated from general OPENAI_API_KEY
+    credentials to avoid accidental cross-provider fallback.
+    """
+    return os.getenv("VOICE_TOOLS_OPENAI_KEY", "")
 
 
 def _find_binary(binary_name: str) -> Optional[str]:
@@ -461,7 +461,7 @@ def _transcribe_openai(file_path: str, model_name: str) -> Dict[str, Any]:
         return {
             "success": False,
             "transcript": "",
-            "error": str(exc),
+            "error": "VOICE_TOOLS_OPENAI_KEY is not set",
         }
 
     if not _HAS_OPENAI:
