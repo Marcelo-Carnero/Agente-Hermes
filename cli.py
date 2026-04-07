@@ -64,6 +64,10 @@ from agent.usage_pricing import (
     format_token_count_compact,
 )
 from hermes_cli.banner import _format_context_length
+from hermes_cli.paste_collapse import (
+    expand_paste_references,
+    materialize_paste_for_insertion,
+)
 
 _COMMAND_SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
 
@@ -7418,7 +7422,7 @@ class HermesCLI:
             """Handle terminal paste — detect clipboard images.
 
             When the terminal supports bracketed paste, Ctrl+V / Cmd+V
-            triggers this with the pasted text.  We also check the
+            triggers this with the pasted text. We also check the
             clipboard for an image on every paste event.
 
             Large pastes (5+ lines) are collapsed to a file reference
@@ -7431,23 +7435,20 @@ class HermesCLI:
             pasted_text = pasted_text.replace('\r\n', '\n').replace('\r', '\n')
             if self._try_attach_clipboard_image():
                 event.app.invalidate()
-            if pasted_text:
-                line_count = pasted_text.count('\n')
-                buf = event.current_buffer
-                if line_count >= 5 and not buf.text.strip().startswith('/'):
-                    _paste_counter[0] += 1
-                    paste_dir = _hermes_home / "pastes"
-                    paste_dir.mkdir(parents=True, exist_ok=True)
-                    paste_file = paste_dir / f"paste_{_paste_counter[0]}_{datetime.now().strftime('%H%M%S')}.txt"
-                    paste_file.write_text(pasted_text, encoding="utf-8")
-                    placeholder = f"[Pasted text #{_paste_counter[0]}: {line_count + 1} lines \u2192 {paste_file}]"
-                    prefix = ""
-                    if buf.cursor_position > 0 and buf.text[buf.cursor_position - 1] != '\n':
-                        prefix = "\n"
-                    _paste_just_collapsed[0] = True
-                    buf.insert_text(prefix + placeholder)
-                else:
-                    buf.insert_text(pasted_text)
+            if not pasted_text:
+                return
+
+            next_counter = _paste_counter[0] + 1
+            inserted_text, collapsed = materialize_paste_for_insertion(
+                pasted_text,
+                current_buffer_text=event.current_buffer.text or "",
+                paste_dir=_hermes_home / "pastes",
+                counter=next_counter,
+                now=datetime.now(),
+            )
+            if collapsed:
+                _paste_counter[0] = next_counter
+            event.current_buffer.insert_text(inserted_text)
 
         @kb.add('c-v')
         def handle_ctrl_v(event):
@@ -7539,7 +7540,9 @@ class HermesCLI:
 
         input_area.window.height = _input_height
 
-        # Paste collapsing: detect large pastes and save to temp file
+        # Paste collapsing: large bracketed pastes are collapsed to file references.
+        # The decision now happens in the paste handler so we only ever collapse
+        # the pasted chunk, not the whole draft buffer.
         _paste_counter = [0]
         _prev_text_len = [0]
         _prev_newline_count = [0]
@@ -8179,40 +8182,29 @@ class HermesCLI:
                                 app.exit()
                         continue
                     
-                    # Expand paste references back to full content
-                    import re as _re
-                    _paste_ref_re = _re.compile(r'\[Pasted text #\d+: \d+ lines \u2192 (.+?)\]')
-                    paste_refs = list(_paste_ref_re.finditer(user_input)) if isinstance(user_input, str) else []
-                    if paste_refs:
-                        def _expand_ref(m):
-                            p = Path(m.group(1))
-                            return p.read_text(encoding="utf-8") if p.exists() else m.group(0)
-                        expanded = _paste_ref_re.sub(_expand_ref, user_input)
-                        total_lines = expanded.count('\n') + 1
-                        n_pastes = len(paste_refs)
-                        _user_bar = f"[{_accent_hex()}]{'─' * 40}[/]"
+                    # Expand paste references back to full content for the
+                    # actual agent payload, but keep the compact placeholders in
+                    # the local echo so large pasted chunks do not flood the TUI.
+                    display_input = user_input
+                    expanded_user_input = (
+                        expand_paste_references(user_input)
+                        if isinstance(user_input, str)
+                        else user_input
+                    )
+
+                    _user_bar = f"[{_accent_hex()}]{'─' * 40}[/]"
+                    if isinstance(display_input, str) and display_input != expanded_user_input:
+                        expanded_line_count = expanded_user_input.count('\n') + 1 if isinstance(expanded_user_input, str) else 1
                         print()
                         ChatConsole().print(_user_bar)
-                        # Show any surrounding user text alongside the paste summary
-                        split_parts = _paste_ref_re.split(user_input)
-                        visible_user_text = " ".join(
-                            split_parts[i].strip() for i in range(0, len(split_parts), 2) if split_parts[i].strip()
+                        ChatConsole().print(
+                            f"[bold {_accent_hex()}]●[/] [bold]{_escape(f'[Pasted text: {expanded_line_count} lines]')}[/]"
                         )
-                        if visible_user_text:
-                            ChatConsole().print(
-                                f"[bold {_accent_hex()}]\u25cf[/] [bold]{_escape(visible_user_text)}[/] "
-                                f"[dim]({n_pastes} pasted block{'s' if n_pastes > 1 else ''}, {total_lines} lines total)[/]"
-                            )
-                        else:
-                            ChatConsole().print(
-                                f"[bold {_accent_hex()}]\u25cf[/] [bold]{_escape(f'[Pasted text: {total_lines} lines]')}[/]"
-                            )
-                        user_input = expanded
                     else:
                         _user_bar = f"[{_accent_hex()}]{'─' * 40}[/]"
-                        if '\n' in user_input:
-                            first_line = user_input.split('\n')[0]
-                            line_count = user_input.count('\n') + 1
+                        if '\n' in display_input:
+                            first_line = display_input.split('\n')[0]
+                            line_count = display_input.count('\n') + 1
                             print()
                             ChatConsole().print(_user_bar)
                             ChatConsole().print(
@@ -8222,7 +8214,7 @@ class HermesCLI:
                         else:
                             print()
                             ChatConsole().print(_user_bar)
-                            ChatConsole().print(f"[bold {_accent_hex()}]●[/] [bold]{_escape(user_input)}[/]")
+                            ChatConsole().print(f"[bold {_accent_hex()}]●[/] [bold]{_escape(display_input)}[/]")
                     
                     # Show image attachment count
                     if submit_images:
@@ -8234,7 +8226,7 @@ class HermesCLI:
                     app.invalidate()  # Refresh status line
 
                     try:
-                        self.chat(user_input, images=submit_images or None)
+                        self.chat(expanded_user_input, images=submit_images or None)
                     finally:
                         self._agent_running = False
                         self._spinner_text = ""
