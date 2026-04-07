@@ -3516,6 +3516,28 @@ class GatewayRunner:
 
         # No args: show authenticated providers with models
         if not model_input and not explicit_provider:
+            # On Telegram: show the interactive inline-keyboard selector
+            from gateway.config import Platform
+            if source.platform == Platform.TELEGRAM:
+                adapter = self.adapters.get(Platform.TELEGRAM)
+                if adapter and hasattr(adapter, "send_model_selector"):
+                    try:
+                        providers = list_authenticated_providers(
+                            current_provider=current_provider,
+                            user_providers=user_provs,
+                            max_models=None,
+                        )
+                        await adapter.send_model_selector(
+                            chat_id=source.chat_id,
+                            thread_id=source.thread_id,
+                            current_model=current_model,
+                            current_provider=current_provider,
+                            providers=providers,
+                        )
+                        return None
+                    except Exception as e:
+                        logger.warning("Telegram model selector failed, falling back to text: %s", e)
+
             provider_label = get_label(current_provider)
             lines = [f"Current: `{current_model or 'unknown'}` on {provider_label}", ""]
 
