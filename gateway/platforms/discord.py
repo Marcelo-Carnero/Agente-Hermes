@@ -1770,6 +1770,11 @@ class DiscordAdapter(BasePlatformAdapter):
         )
 
         msg_type = MessageType.COMMAND if text.startswith("/") else MessageType.TEXT
+        # In shared sessions, prefix slash command text with author name
+        if not self.config.extra.get("group_sessions_per_user", True) and source.chat_type == "group" and interaction.user:
+            author_name = interaction.user.display_name
+            if author_name:
+                text = f"[{author_name}]: {text}"
         return MessageEvent(
             text=text,
             message_type=msg_type,
@@ -2391,6 +2396,12 @@ class DiscordAdapter(BasePlatformAdapter):
         # (can happen when user sends @mention-only with no other text)
         if not event_text or not event_text.strip():
             event_text = "(The user sent a message with no text content)"
+
+        # In shared sessions, prefix with author name so the agent knows who is speaking.
+        if not self.config.extra.get("group_sessions_per_user", True) and source.chat_type == "group" and message.author:
+            author_name = message.author.display_name
+            if author_name:
+                event_text = f"[{author_name}]: {event_text}"
 
         event = MessageEvent(
             text=event_text,
