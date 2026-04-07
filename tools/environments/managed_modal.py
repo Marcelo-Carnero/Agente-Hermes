@@ -1,20 +1,24 @@
-"""Managed Modal environment backed by tool-gateway."""
+"""Managed Modal environment backed by tool-gateway.
+
+Uses ``BaseEnvironment`` for command shaping (``_wrap_command()``) but keeps
+its own ``execute()`` override because the HTTP gateway cannot return a
+ProcessHandle — all execution is request/response.
+"""
 
 from __future__ import annotations
 
 import json
 import logging
 import os
+import shlex
 import requests
+import time
 import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
-from tools.environments.modal_common import (
-    BaseModalExecutionEnvironment,
-    ModalExecStart,
-    PreparedModalExec,
-)
+from tools.environments.base import BaseEnvironment
+from tools.interrupt import is_interrupted
 from tools.managed_tool_gateway import resolve_managed_tool_gateway
 
 logger = logging.getLogger(__name__)
@@ -33,15 +37,33 @@ class _ManagedModalExecHandle:
     exec_id: str
 
 
-class ManagedModalEnvironment(BaseModalExecutionEnvironment):
-    """Gateway-owned Modal sandbox with Hermes-compatible execute/cleanup."""
+@dataclass(frozen=True)
+class _ExecStartResult:
+    """Discriminated return from _start_exec — either immediate or async."""
+    handle: _ManagedModalExecHandle | None = None
+    immediate: dict | None = None
+
+
+class ManagedModalEnvironment(BaseEnvironment):
+    """Gateway-owned Modal sandbox with Hermes-compatible execute/cleanup.
+
+    Inherits from BaseEnvironment for _wrap_command() (CWD tracking,
+    snapshot sourcing) but keeps its own execute() since the HTTP gateway
+    cannot return a ProcessHandle.
+
+    **Design note — no init_session():**
+    Unlike direct backends (local, docker, ssh, modal, daytona, singularity),
+    ManagedModal does not call init_session() because _run_bash() raises
+    NotImplementedError (the gateway is HTTP request/response only).
+    Commands run without login-shell snapshot sourcing — the gateway itself
+    manages sandbox environment setup.  _wrap_command() is still used for
+    CWD tracking via in-band stdout markers.
+    """
 
     _CONNECT_TIMEOUT_SECONDS = _request_timeout_env("TERMINAL_MANAGED_MODAL_CONNECT_TIMEOUT_SECONDS", 1.0)
     _POLL_READ_TIMEOUT_SECONDS = _request_timeout_env("TERMINAL_MANAGED_MODAL_POLL_READ_TIMEOUT_SECONDS", 5.0)
     _CANCEL_READ_TIMEOUT_SECONDS = _request_timeout_env("TERMINAL_MANAGED_MODAL_CANCEL_READ_TIMEOUT_SECONDS", 5.0)
     _client_timeout_grace_seconds = 10.0
-    _interrupt_output = "[Command interrupted - Modal sandbox exec cancelled]"
-    _unexpected_error_prefix = "Managed Modal exec failed"
 
     def __init__(
         self,
@@ -69,16 +91,120 @@ class ManagedModalEnvironment(BaseModalExecutionEnvironment):
         self._create_idempotency_key = str(uuid.uuid4())
         self._sandbox_id = self._create_sandbox()
 
-    def _start_modal_exec(self, prepared: PreparedModalExec) -> ModalExecStart:
+    # ------------------------------------------------------------------
+    # _run_bash stub — ManagedModal cannot return a ProcessHandle
+    # ------------------------------------------------------------------
+
+    def _run_bash(self, cmd_string: str, *, timeout: int | None = None,
+                  stdin_data: str | None = None):
+        """ManagedModal is HTTP-based and cannot return a ProcessHandle.
+
+        This stub satisfies the BaseEnvironment interface.  init_session()
+        is intentionally not called — the gateway manages the sandbox
+        environment directly.  execute() is overridden with HTTP
+        request/response logic.
+        """
+        raise NotImplementedError(
+            "ManagedModalEnvironment is HTTP-based and cannot return a "
+            "ProcessHandle. Use execute() directly."
+        )
+
+    # ------------------------------------------------------------------
+    # execute() override — HTTP request/response model
+    # ------------------------------------------------------------------
+
+    def execute(
+        self,
+        command: str,
+        cwd: str = "",
+        *,
+        timeout: int | None = None,
+        stdin_data: str | None = None,
+    ) -> dict:
+        self._before_execute()
+        effective_timeout = timeout or self.timeout
+
+        # Handle stdin via heredoc embedding (gateway has payload support too)
+        exec_stdin = stdin_data
+        if stdin_data is not None:
+            command = self._embed_stdin_heredoc(command, stdin_data)
+            exec_stdin = None  # embedded in command now
+
+        exec_command, sudo_stdin = self._prepare_command(command)
+        if sudo_stdin is not None:
+            exec_command = (
+                f"printf '%s\\n' {shlex.quote(sudo_stdin.rstrip())} | {exec_command}"
+            )
+
+        # Use _wrap_command for consistent CWD tracking and snapshot sourcing.
+        # The wrapped script handles cd internally, so no separate cwd needed.
+        wrapped = self._wrap_command(exec_command, cwd)
+
+        # Start the exec via the gateway
+        start = self._start_exec(wrapped, effective_timeout, exec_stdin)
+
+        if start.immediate is not None:
+            self._update_cwd_from_gateway_output(start.immediate)
+            return start.immediate
+
+        if start.handle is None:
+            return self._error_result(
+                "Managed Modal exec start did not return an exec handle"
+            )
+
+        # Poll loop
+        deadline = None
+        if self._client_timeout_grace_seconds is not None:
+            deadline = time.monotonic() + effective_timeout + self._client_timeout_grace_seconds
+
+        while True:
+            if is_interrupted():
+                try:
+                    self._cancel_exec(start.handle.exec_id)
+                except Exception:
+                    pass
+                return self._result(
+                    "[Command interrupted - Modal sandbox exec cancelled]", 130,
+                )
+
+            try:
+                result = self._poll_exec(start.handle)
+            except Exception as exc:
+                return self._error_result(f"Managed Modal exec poll failed: {exc}")
+
+            if result is not None:
+                self._update_cwd_from_gateway_output(result)
+                return result
+
+            if deadline is not None and time.monotonic() >= deadline:
+                try:
+                    self._cancel_exec(start.handle.exec_id)
+                except Exception:
+                    pass
+                return self._result(
+                    f"Managed Modal exec timed out after {effective_timeout}s", 124,
+                )
+
+            time.sleep(0.25)
+
+    def _update_cwd_from_gateway_output(self, result: dict) -> None:
+        """Extract CWD from in-band marker in command output."""
+        self._extract_cwd_from_output(result)
+
+    # ------------------------------------------------------------------
+    # Gateway transport
+    # ------------------------------------------------------------------
+
+    def _start_exec(self, command: str, timeout: int,
+                    stdin_data: str | None) -> _ExecStartResult:
         exec_id = str(uuid.uuid4())
         payload: Dict[str, Any] = {
             "execId": exec_id,
-            "command": prepared.command,
-            "cwd": prepared.cwd,
-            "timeoutMs": int(prepared.timeout * 1000),
+            "command": command,
+            "timeoutMs": int(timeout * 1000),
         }
-        if prepared.stdin_data is not None:
-            payload["stdinData"] = prepared.stdin_data
+        if stdin_data is not None:
+            payload["stdinData"] = stdin_data
 
         try:
             response = self._request(
@@ -88,37 +214,26 @@ class ManagedModalEnvironment(BaseModalExecutionEnvironment):
                 timeout=10,
             )
         except Exception as exc:
-            return ModalExecStart(
-                immediate_result=self._error_result(f"Managed Modal exec failed: {exc}")
-            )
+            return _ExecStartResult(immediate=self._error_result(f"Managed Modal exec failed: {exc}"))
 
         if response.status_code >= 400:
-            return ModalExecStart(
-                immediate_result=self._error_result(
-                    self._format_error("Managed Modal exec failed", response)
-                )
-            )
+            return _ExecStartResult(immediate=self._error_result(
+                self._format_error("Managed Modal exec failed", response)
+            ))
 
         body = response.json()
         status = body.get("status")
         if status in {"completed", "failed", "cancelled", "timeout"}:
-            return ModalExecStart(
-                immediate_result=self._result(
-                    body.get("output", ""),
-                    body.get("returncode", 1),
-                )
-            )
+            return _ExecStartResult(immediate=self._result(body.get("output", ""), body.get("returncode", 1)))
 
         if body.get("execId") != exec_id:
-            return ModalExecStart(
-                immediate_result=self._error_result(
-                    "Managed Modal exec start did not return the expected exec id"
-                )
-            )
+            return _ExecStartResult(immediate=self._error_result(
+                "Managed Modal exec start did not return the expected exec id"
+            ))
 
-        return ModalExecStart(handle=_ManagedModalExecHandle(exec_id=exec_id))
+        return _ExecStartResult(handle=_ManagedModalExecHandle(exec_id=exec_id))
 
-    def _poll_modal_exec(self, handle: _ManagedModalExecHandle) -> dict | None:
+    def _poll_exec(self, handle: _ManagedModalExecHandle) -> dict | None:
         try:
             status_response = self._request(
                 "GET",
@@ -145,11 +260,9 @@ class ManagedModalEnvironment(BaseModalExecutionEnvironment):
             )
         return None
 
-    def _cancel_modal_exec(self, handle: _ManagedModalExecHandle) -> None:
-        self._cancel_exec(handle.exec_id)
-
-    def _timeout_result_for_modal(self, timeout: int) -> dict:
-        return self._result(f"Managed Modal exec timed out after {timeout}s", 124)
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
 
     def cleanup(self):
         if not getattr(self, "_sandbox_id", None):
@@ -168,6 +281,10 @@ class ManagedModalEnvironment(BaseModalExecutionEnvironment):
             logger.warning("Managed Modal cleanup failed: %s", exc)
         finally:
             self._sandbox_id = None
+
+    # ------------------------------------------------------------------
+    # Sandbox creation
+    # ------------------------------------------------------------------
 
     def _create_sandbox(self) -> str:
         cpu = self._coerce_number(self._sandbox_kwargs.get("cpu"), 1)
@@ -211,6 +328,10 @@ class ManagedModalEnvironment(BaseModalExecutionEnvironment):
             raise RuntimeError("Managed Modal create did not return a sandbox id")
         return sandbox_id
 
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
     def _guard_unsupported_credential_passthrough(self) -> None:
         """Managed Modal does not sync or mount host credential files."""
         try:
@@ -225,6 +346,12 @@ class ManagedModalEnvironment(BaseModalExecutionEnvironment):
                 "Use TERMINAL_MODAL_MODE=direct when skills or config require "
                 "credential files inside the sandbox."
             )
+
+    def _result(self, output: str, returncode: int) -> dict:
+        return {"output": output, "returncode": returncode}
+
+    def _error_result(self, output: str) -> dict:
+        return self._result(output, 1)
 
     def _request(self, method: str, path: str, *,
                  json: Dict[str, Any] | None = None,
