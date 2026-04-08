@@ -144,6 +144,7 @@ const sidebars: SidebarsConfig = {
         'guides/work-with-skills',
         'guides/delegation-patterns',
         'guides/migrate-from-openclaw',
+        'guides/migrate-openclaw-agents-to-hermes-profiles',
       ],
     },
     {
