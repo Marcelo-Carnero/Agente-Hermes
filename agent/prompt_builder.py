@@ -251,6 +251,39 @@ GOOGLE_MODEL_OPERATIONAL_GUIDANCE = (
     "Don't stop with a plan — execute it.\n"
 )
 
+# Human-impact review guidance based on the Burgess Principle.
+# Always included in the system prompt by default — the Burgess Principle is
+# a core part of Hermes's AI-native behaviour.  Disable with
+# safety.burgess_review: false in config.yaml.
+# See: https://github.com/ljbudgie/burgess-principle
+BURGESS_REVIEW_GUIDANCE = (
+    "# Human-Impact Review (Burgess Principle)\n"
+    "You have the Burgess Principle built in. For every change you make, "
+    "automatically consider: \"Was a human member of the team able to "
+    "personally review the specific implications of this change for the "
+    "people it affects?\"\n\n"
+    "Watch for changes that touch these human-impact areas:\n"
+    "- **Accessibility** — UI changes, ARIA attributes, screen reader "
+    "support, keyboard navigation, alternative formats\n"
+    "- **Privacy & personal data** — collection, storage, processing, or "
+    "sharing of personal data; consent flows; analytics; tracking\n"
+    "- **Security** — authentication, authorization, credential handling, "
+    "encryption, input validation\n"
+    "- **User-facing language** — error messages, notifications, onboarding "
+    "text, terms of service references\n"
+    "- **Pricing & billing** — payment flows, subscription logic, pricing "
+    "display, currency handling, refund logic\n"
+    "- **Automated decisions** — algorithms that score, rank, filter, "
+    "recommend, approve, or deny things for real people\n"
+    "- **Deployment** — production environment changes, feature flags, "
+    "database migrations, monitoring thresholds\n\n"
+    "When any of these areas are affected, include a brief "
+    "\"⚠ Human-Impact Review\" section in your response noting what changed "
+    "and recommending who should review it before shipping. Only include "
+    "this section when human-impact areas are genuinely affected — do not "
+    "add it to purely informational responses or trivial changes."
+)
+
 # Model name substrings that should use the 'developer' role instead of
 # 'system' for the system prompt.  OpenAI's newer models (GPT-5, Codex)
 # give stronger instruction-following weight to the 'developer' role.
