@@ -10,7 +10,7 @@
 #
 # This script:
 # 1. Installs uv if not present
-# 2. Creates a virtual environment with Python 3.11 via uv
+# 2. Creates a project environment with Python 3.11 via uv
 # 3. Installs all dependencies (main package + submodules)
 # 4. Creates .env from template (if not exists)
 # 5. Symlinks the 'hermes' CLI command into ~/.local/bin
@@ -94,21 +94,21 @@ else
 fi
 
 # ============================================================================
-# Virtual environment
+# Project environment
 # ============================================================================
 
-echo -e "${CYAN}→${NC} Setting up virtual environment..."
+echo -e "${CYAN}→${NC} Setting up project environment..."
 
-if [ -d "venv" ]; then
-    echo -e "${CYAN}→${NC} Removing old venv..."
-    rm -rf venv
+if [ -d ".venv" ]; then
+    echo -e "${CYAN}→${NC} Removing old .venv..."
+    rm -rf .venv
 fi
 
-$UV_CMD venv venv --python "$PYTHON_VERSION"
-echo -e "${GREEN}✓${NC} venv created (Python $PYTHON_VERSION)"
+$UV_CMD venv .venv --python "$PYTHON_VERSION"
+echo -e "${GREEN}✓${NC} .venv created (Python $PYTHON_VERSION)"
 
-# Tell uv to install into this venv (no activation needed for uv)
-export VIRTUAL_ENV="$SCRIPT_DIR/venv"
+# Tell uv which project environment to sync (no activation needed)
+export UV_PROJECT_ENVIRONMENT="$SCRIPT_DIR/.venv"
 
 # ============================================================================
 # Dependencies
@@ -116,18 +116,19 @@ export VIRTUAL_ENV="$SCRIPT_DIR/venv"
 
 echo -e "${CYAN}→${NC} Installing dependencies..."
 
-# Prefer uv sync with lockfile (hash-verified installs) when available,
-# fall back to pip install for compatibility or when lockfile is stale.
+# Prefer uv sync with the checked-in lockfile, then fall back to base sync.
 if [ -f "uv.lock" ]; then
     echo -e "${CYAN}→${NC} Using uv.lock for hash-verified installation..."
-    UV_PROJECT_ENVIRONMENT="$SCRIPT_DIR/venv" $UV_CMD sync --all-extras --locked 2>/dev/null && \
+    UV_PROJECT_ENVIRONMENT="$SCRIPT_DIR/.venv" $UV_CMD sync --locked --extra all 2>/dev/null && \
         echo -e "${GREEN}✓${NC} Dependencies installed (lockfile verified)" || {
-        echo -e "${YELLOW}⚠${NC} Lockfile install failed (may be outdated), falling back to pip install..."
-        $UV_CMD pip install -e ".[all]" || $UV_CMD pip install -e "."
+        echo -e "${YELLOW}⚠${NC} Full sync failed, falling back to base project sync..."
+        UV_PROJECT_ENVIRONMENT="$SCRIPT_DIR/.venv" $UV_CMD sync --locked
         echo -e "${GREEN}✓${NC} Dependencies installed"
     }
 else
-    $UV_CMD pip install -e ".[all]" || $UV_CMD pip install -e "."
+    # No lockfile present — omit --locked so uv generates/updates it.
+    UV_PROJECT_ENVIRONMENT="$SCRIPT_DIR/.venv" $UV_CMD sync --extra all || \
+        UV_PROJECT_ENVIRONMENT="$SCRIPT_DIR/.venv" $UV_CMD sync
     echo -e "${GREEN}✓${NC} Dependencies installed"
 fi
 
@@ -212,7 +213,7 @@ fi
 
 echo -e "${CYAN}→${NC} Setting up hermes command..."
 
-HERMES_BIN="$SCRIPT_DIR/venv/bin/hermes"
+HERMES_BIN="$SCRIPT_DIR/.venv/bin/hermes"
 mkdir -p "$HOME/.local/bin"
 ln -sf "$HERMES_BIN" "$HOME/.local/bin/hermes"
 echo -e "${GREEN}✓${NC} Symlinked hermes → ~/.local/bin/hermes"
@@ -262,7 +263,7 @@ mkdir -p "$HERMES_SKILLS_DIR"
 
 echo ""
 echo "Syncing bundled skills to ~/.hermes/skills/ ..."
-if "$SCRIPT_DIR/venv/bin/python" "$SCRIPT_DIR/tools/skills_sync.py" 2>/dev/null; then
+if "$SCRIPT_DIR/.venv/bin/python" "$SCRIPT_DIR/tools/skills_sync.py" 2>/dev/null; then
     echo -e "${GREEN}✓${NC} Skills synced"
 else
     # Fallback: copy if sync script fails (missing deps, etc.)
@@ -303,5 +304,5 @@ echo
 if [[ $REPLY =~ ^[Yy]$ ]] || [[ -z $REPLY ]]; then
     echo ""
     # Run directly with venv Python (no activation needed)
-    "$SCRIPT_DIR/venv/bin/python" -m hermes_cli.main setup
+    "$SCRIPT_DIR/.venv/bin/python" -m hermes_cli.main setup
 fi
