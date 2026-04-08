@@ -20,6 +20,13 @@ RUN pip install --no-cache-dir -e ".[all]" --break-system-packages && \
 WORKDIR /opt/hermes
 RUN chmod +x /opt/hermes/docker/entrypoint.sh
 
+RUN groupadd --gid 1000 hermes && \
+    useradd --uid 1000 --gid 1000 --shell /bin/bash --create-home hermes && \
+    chown -R hermes:hermes /opt/hermes
+RUN mkdir -p /opt/data && chown hermes:hermes /opt/data
+
+USER hermes:hermes
+
 ENV HERMES_HOME=/opt/data
 VOLUME [ "/opt/data" ]
 ENTRYPOINT [ "/opt/hermes/docker/entrypoint.sh" ]
