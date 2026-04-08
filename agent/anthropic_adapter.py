@@ -427,7 +427,9 @@ def _write_claude_code_credentials(
         existing["claudeAiOauth"] = oauth_data
 
         cred_path.parent.mkdir(parents=True, exist_ok=True)
-        cred_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+        _tmp_cred = cred_path.with_suffix(".tmp")
+        _tmp_cred.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+        _tmp_cred.replace(cred_path)
         # Restrict permissions (credentials file)
         cred_path.chmod(0o600)
     except (OSError, IOError) as e:
@@ -715,7 +717,9 @@ def _save_hermes_oauth_credentials(access_token: str, refresh_token: str, expire
     }
     try:
         _HERMES_OAUTH_FILE.parent.mkdir(parents=True, exist_ok=True)
-        _HERMES_OAUTH_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        _tmp = _HERMES_OAUTH_FILE.with_suffix(".tmp")
+        _tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        _tmp.replace(_HERMES_OAUTH_FILE)
         _HERMES_OAUTH_FILE.chmod(0o600)
     except (OSError, IOError) as e:
         logger.debug("Failed to save Hermes OAuth credentials: %s", e)
