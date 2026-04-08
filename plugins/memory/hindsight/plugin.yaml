@@ -8,3 +8,4 @@ requires_env:
   - HINDSIGHT_API_KEY
 hooks:
   - on_session_end
+  - on_pre_compress
