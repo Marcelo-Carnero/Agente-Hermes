@@ -7347,6 +7347,12 @@ class HermesCLI:
             self._should_exit = True
             event.app.exit()
 
+        @kb.add('c-l')
+        def handle_ctrl_l(event):
+            """Handle Ctrl+L - clear screen and force full redraw."""
+            event.app.renderer.clear()
+            event.app.invalidate()
+
         @kb.add('c-z')
         def handle_ctrl_z(event):
             """Handle Ctrl+Z - suspend process to background (Unix only)."""
