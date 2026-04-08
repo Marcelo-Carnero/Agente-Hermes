@@ -200,7 +200,10 @@ def run_doctor(args):
             check_ok(name)
         except ImportError:
             check_fail(name, "(missing)")
-            issues.append(f"Install {name}: uv pip install {module}")
+            issues.append(
+                f"Repair Hermes project environment ({name} missing): "
+                "uv sync --locked --extra all"
+            )
     
     for module, name in optional_packages:
         try:
