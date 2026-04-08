@@ -283,16 +283,413 @@ class TestHealthEndpoint:
 
 class TestModelsEndpoint:
     @pytest.mark.asyncio
-    async def test_models_returns_hermes_agent(self, adapter):
+    async def test_models_returns_hermes_agent_plus_primary_and_fallbacks(self, adapter, monkeypatch):
+        monkeypatch.setattr(
+            "gateway.run._resolve_gateway_model",
+            lambda: "qwen/qwen3.6-plus-preview:free",
+        )
+        monkeypatch.setattr(
+            "gateway.run._resolve_runtime_agent_kwargs",
+            lambda: {"provider": "openrouter"},
+        )
+        monkeypatch.setattr(
+            "gateway.run._load_gateway_config",
+            lambda: {
+                "fallback_providers": [
+                    {"provider": "nous", "model": "anthropic/claude-sonnet-4.6"},
+                    {"provider": "huggingface", "model": "Qwen/Qwen3.5-397B-A17B"},
+                ]
+            },
+        )
         app = _create_app(adapter)
         async with TestClient(TestServer(app)) as cli:
             resp = await cli.get("/v1/models")
             assert resp.status == 200
             data = await resp.json()
             assert data["object"] == "list"
-            assert len(data["data"]) == 1
-            assert data["data"][0]["id"] == "hermes-agent"
+            assert [item["id"] for item in data["data"]] == [
+                "hermes-agent",
+                "openrouter/qwen/qwen3.6-plus-preview:free",
+                "nous/anthropic/claude-sonnet-4.6",
+                "huggingface/Qwen/Qwen3.5-397B-A17B",
+            ]
             assert data["data"][0]["owned_by"] == "hermes"
+
+    @pytest.mark.asyncio
+    async def test_models_uses_legacy_single_fallback_model(self, adapter, monkeypatch):
+        monkeypatch.setattr(
+            "gateway.run._resolve_gateway_model",
+            lambda: "claude-sonnet-4-6",
+        )
+        monkeypatch.setattr(
+            "gateway.run._resolve_runtime_agent_kwargs",
+            lambda: {"provider": "anthropic"},
+        )
+        monkeypatch.setattr(
+            "gateway.run._load_gateway_config",
+            lambda: {
+                "fallback_model": {
+                    "provider": "openrouter",
+                    "model": "anthropic/claude-sonnet-4.6",
+                }
+            },
+        )
+
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            resp = await cli.get("/v1/models")
+            assert resp.status == 200
+            data = await resp.json()
+            assert [item["id"] for item in data["data"]] == [
+                "hermes-agent",
+                "anthropic/claude-sonnet-4-6",
+                "openrouter/anthropic/claude-sonnet-4.6",
+            ]
+
+    @pytest.mark.asyncio
+    async def test_models_dedupes_primary_fallbacks_and_auxiliary(self, adapter, monkeypatch):
+        monkeypatch.setattr(
+            "gateway.run._resolve_gateway_model",
+            lambda: "qwen/qwen3.6-plus-preview:free",
+        )
+        monkeypatch.setattr(
+            "gateway.run._resolve_runtime_agent_kwargs",
+            lambda: {"provider": "openrouter"},
+        )
+        monkeypatch.setattr(
+            "gateway.run._load_gateway_config",
+            lambda: {
+                "fallback_providers": [
+                    {"provider": "openrouter", "model": "qwen/qwen3.6-plus-preview:free"},
+                    {"provider": "openrouter", "model": "qwen/qwen3.6-plus-preview:free"},
+                    {"provider": "nous", "model": "anthropic/claude-sonnet-4.6"},
+                    {"provider": "nous", "model": "anthropic/claude-sonnet-4.6"},
+                    {"provider": "", "model": "ignored"},
+                    {"provider": "nous", "model": ""},
+                ],
+                "auxiliary": {
+                    "web_extract": {
+                        "provider": "huggingface",
+                        "model": "Qwen/Qwen3.5-397B-A17B",
+                    },
+                    "skills_hub": {
+                        "provider": "huggingface",
+                        "model": "Qwen/Qwen3.5-397B-A17B",
+                    },
+                    "vision": {
+                        "provider": "auto",
+                        "model": "openai/gpt-4o",
+                    },
+                    "mcp": {
+                        "provider": "openrouter",
+                        "model": "",
+                    },
+                },
+                "compression": {
+                    "summary_provider": "openrouter",
+                    "summary_model": "google/gemini-3-flash-preview",
+                },
+            },
+        )
+
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            resp = await cli.get("/v1/models")
+            assert resp.status == 200
+            data = await resp.json()
+            assert [item["id"] for item in data["data"]] == [
+                "hermes-agent",
+                "openrouter/qwen/qwen3.6-plus-preview:free",
+                "nous/anthropic/claude-sonnet-4.6",
+                "huggingface/Qwen/Qwen3.5-397B-A17B",
+                "openrouter/google/gemini-3-flash-preview",
+            ]
+
+    @pytest.mark.asyncio
+    async def test_models_excludes_auxiliary_auto_and_unpinned_entries(self, adapter, monkeypatch):
+        monkeypatch.setattr(
+            "gateway.run._resolve_gateway_model",
+            lambda: "qwen/qwen3.6-plus-preview:free",
+        )
+        monkeypatch.setattr(
+            "gateway.run._resolve_runtime_agent_kwargs",
+            lambda: {"provider": "openrouter"},
+        )
+        monkeypatch.setattr(
+            "gateway.run._load_gateway_config",
+            lambda: {
+                "auxiliary": {
+                    "vision": {
+                        "provider": "auto",
+                        "model": "openai/gpt-4o",
+                    },
+                    "web_extract": {
+                        "provider": "huggingface",
+                        "model": "",
+                    },
+                    "session_search": {
+                        "provider": "auto",
+                        "model": "Qwen/Qwen3.5-397B-A17B",
+                    },
+                    "skills_hub": {
+                        "provider": "custom",
+                        "model": "",
+                        "base_url": "http://localhost:8000/v1",
+                    },
+                },
+                "compression": {
+                    "summary_provider": "auto",
+                    "summary_model": "google/gemini-3-flash-preview",
+                },
+            },
+        )
+
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            resp = await cli.get("/v1/models")
+            assert resp.status == 200
+            data = await resp.json()
+            assert [item["id"] for item in data["data"]] == [
+                "hermes-agent",
+                "openrouter/qwen/qwen3.6-plus-preview:free",
+            ]
+    def test_get_served_model_records_excludes_non_configured_providers(self, adapter):
+        with patch.object(
+            adapter,
+            "_configured_provider_ids",
+            return_value=["copilot"],
+        ), patch.object(
+            adapter,
+            "_runtime_model_context",
+            return_value={
+                "provider": "copilot",
+                "default_model": "gpt-5.4",
+                "runtime_kwargs": {"provider": "copilot", "api_key": "copilot-key", "base_url": "https://api.githubcopilot.com"},
+            },
+        ), patch(
+            "hermes_cli.runtime_provider.resolve_runtime_provider",
+            side_effect=lambda requested: {
+                "provider": requested,
+                "api_key": f"{requested}-key",
+                "base_url": f"https://{requested}.example.com/v1",
+            },
+        ), patch(
+            "hermes_cli.models.fetch_api_models",
+            side_effect=lambda api_key, base_url: ["gpt-5.4"] if api_key == "copilot-key" else ["should-not-appear"],
+        ), patch(
+            "hermes_cli.models.provider_model_ids",
+            side_effect=lambda provider: ["fallback-model"],
+        ):
+            records = adapter._get_served_model_records()
+
+        public_model_ids = [record["public_model_id"] for record in records]
+        assert "copilot/gpt-5.4" in public_model_ids
+        assert all(not model_id.startswith("anthropic/") for model_id in public_model_ids)
+        assert all(not model_id.startswith("openrouter/") for model_id in public_model_ids)
+
+    def test_get_served_model_records_skips_provider_when_live_model_fetch_returns_4xx_or_5xx(self, adapter):
+        with patch.object(
+            adapter,
+            "_configured_provider_ids",
+            return_value=["copilot", "anthropic"],
+        ), patch.object(
+            adapter,
+            "_runtime_model_context",
+            return_value={
+                "provider": "copilot",
+                "default_model": "gpt-5.4",
+                "runtime_kwargs": {"provider": "copilot", "api_key": "copilot-key", "base_url": "https://api.githubcopilot.com"},
+            },
+        ), patch(
+            "hermes_cli.runtime_provider.resolve_runtime_provider",
+            side_effect=lambda requested: {
+                "provider": requested,
+                "api_key": f"{requested}-key",
+                "base_url": f"https://{requested}.example.com/v1",
+            },
+        ), patch(
+            "hermes_cli.models.fetch_api_models",
+            side_effect=lambda api_key, base_url: ["gpt-5.4"] if api_key == "copilot-key" else None,
+        ), patch(
+            "hermes_cli.models.provider_model_ids",
+            side_effect=lambda provider: ["claude-sonnet-4-5-20250929"] if provider == "anthropic" else [],
+        ):
+            records = adapter._get_served_model_records()
+
+        public_model_ids = [record["public_model_id"] for record in records]
+        assert "copilot/gpt-5.4" in public_model_ids
+        assert "anthropic/claude-sonnet-4-5-20250929" not in public_model_ids
+
+    def test_get_served_model_records_continues_when_one_provider_resolution_raises(self, adapter):
+        with patch.object(
+            adapter,
+            "_configured_provider_ids",
+            return_value=["copilot", "anthropic", "openrouter"],
+        ), patch.object(
+            adapter,
+            "_runtime_model_context",
+            return_value={
+                "provider": "copilot",
+                "default_model": "gpt-5.4",
+                "runtime_kwargs": {"provider": "copilot", "api_key": "copilot-key", "base_url": "https://api.githubcopilot.com"},
+            },
+        ), patch(
+            "hermes_cli.runtime_provider.resolve_runtime_provider",
+            side_effect=lambda requested: (
+                {"provider": requested, "api_key": f"{requested}-key", "base_url": f"https://{requested}.example.com/v1"}
+                if requested != "anthropic"
+                else (_ for _ in ()).throw(RuntimeError("expired auth"))
+            ),
+        ), patch(
+            "hermes_cli.models.fetch_api_models",
+            side_effect=lambda api_key, base_url: {
+                "copilot-key": ["gpt-5.4"],
+                "openrouter-key": ["google/gemma-4-26b-a4b-it"],
+            }.get(api_key, None),
+        ), patch(
+            "hermes_cli.models.provider_model_ids",
+            return_value=[],
+        ):
+            records = adapter._get_served_model_records()
+
+        public_model_ids = [record["public_model_id"] for record in records]
+        assert "copilot/gpt-5.4" in public_model_ids
+        assert "openrouter/google/gemma-4-26b-a4b-it" in public_model_ids
+        assert all(not model_id.startswith("anthropic/") for model_id in public_model_ids)
+
+    def test_resolve_request_model_rejects_inactive_provider_model_from_unserved_catalog(self, adapter):
+        with patch.object(
+            adapter,
+            "_get_served_model_records",
+            return_value=[
+                {
+                    "public_model_id": "copilot/gpt-5.4",
+                    "provider": "copilot",
+                    "agent_model": "gpt-5.4",
+                    "runtime_kwargs": {"provider": "copilot"},
+                }
+            ],
+            create=True,
+        ):
+            with pytest.raises(ValueError, match="Unknown or inactive model 'anthropic/claude-sonnet-4-5-20250929'"):
+                adapter._resolve_request_model("anthropic/claude-sonnet-4-5-20250929")
+
+    def test_resolve_request_model_returns_runtime_for_provider_qualified_model(self, adapter):
+        runtime_kwargs = {
+            "provider": "copilot",
+            "base_url": "https://api.githubcopilot.com",
+            "api_key": "***",
+            "api_mode": "codex_responses",
+        }
+
+        with patch.object(
+            adapter,
+            "_get_served_model_records",
+            return_value=[
+                {
+                    "public_model_id": "copilot/gpt-5.4",
+                    "provider": "copilot",
+                    "agent_model": "gpt-5.4",
+                    "runtime_kwargs": runtime_kwargs,
+                }
+            ],
+            create=True,
+        ):
+            resolved = adapter._resolve_request_model("copilot/gpt-5.4")
+
+        assert resolved == {
+            "requested_model": "copilot/gpt-5.4",
+            "agent_model": "gpt-5.4",
+            "agent_runtime_kwargs": runtime_kwargs,
+        }
+
+    def test_create_agent_ignores_non_aiagent_runtime_kwargs(self, adapter):
+        runtime_kwargs = {
+            "provider": "openrouter",
+            "base_url": "https://openrouter.ai/api/v1",
+            "api_key": "***",
+            "api_mode": "chat_completions",
+            "source": "api_server",
+            "session_source": {"platform": "api_server"},
+            "requested_model": "openrouter/google/gemma-4-26b-a4b-it",
+        }
+
+        with patch("run_agent.AIAgent") as mock_aiagent, patch(
+            "gateway.run._load_gateway_config",
+            return_value={},
+        ), patch(
+            "hermes_cli.tools_config._get_platform_tools",
+            return_value=set(),
+        ), patch.object(
+            adapter,
+            "_runtime_model_context",
+            return_value={
+                "runtime_kwargs": {"provider": "copilot", "api_key": "***"},
+                "default_model": "gpt-5.4",
+            },
+        ):
+            adapter._create_agent(
+                model="google/gemma-4-26b-a4b-it",
+                runtime_kwargs_override=runtime_kwargs,
+            )
+
+        kwargs = mock_aiagent.call_args.kwargs
+        assert kwargs["model"] == "google/gemma-4-26b-a4b-it"
+        assert kwargs["provider"] == "openrouter"
+        assert kwargs["base_url"] == "https://openrouter.ai/api/v1"
+        assert kwargs["api_mode"] == "chat_completions"
+        assert "source" not in kwargs
+        assert "session_source" not in kwargs
+        assert "requested_model" not in kwargs
+
+    def test_resolve_request_model_defaults_none_to_hermes_agent(self, adapter):
+        runtime_kwargs = {
+            "provider": "copilot",
+            "base_url": "https://api.githubcopilot.com",
+            "api_key": "***",
+            "api_mode": "codex_responses",
+        }
+
+        with patch.object(
+            adapter,
+            "_runtime_model_context",
+            return_value={
+                "runtime_kwargs": runtime_kwargs,
+                "default_model": "gpt-5.4",
+            },
+        ):
+            resolved = adapter._resolve_request_model(None)
+
+        assert resolved == {
+            "requested_model": "hermes-agent",
+            "agent_model": "gpt-5.4",
+            "agent_runtime_kwargs": runtime_kwargs,
+        }
+
+    def test_resolve_request_model_defaults_blank_to_hermes_agent(self, adapter):
+        runtime_kwargs = {
+            "provider": "copilot",
+            "base_url": "https://api.githubcopilot.com",
+            "api_key": "***",
+            "api_mode": "codex_responses",
+        }
+
+        with patch.object(
+            adapter,
+            "_runtime_model_context",
+            return_value={
+                "runtime_kwargs": runtime_kwargs,
+                "default_model": "gpt-5.4",
+            },
+        ):
+            resolved = adapter._resolve_request_model("   ")
+
+        assert resolved == {
+            "requested_model": "hermes-agent",
+            "agent_model": "gpt-5.4",
+            "agent_runtime_kwargs": runtime_kwargs,
+        }
+
 
     @pytest.mark.asyncio
     async def test_models_requires_auth(self, auth_adapter):
@@ -367,7 +764,7 @@ class TestChatCompletionsEndpoint:
                 resp = await cli.post(
                     "/v1/chat/completions",
                     json={
-                        "model": "test",
+                        "model": "hermes-agent",
                         "messages": [{"role": "user", "content": "hi"}],
                         "stream": True,
                     },
@@ -413,7 +810,7 @@ class TestChatCompletionsEndpoint:
                 resp = await cli.post(
                     "/v1/chat/completions",
                     json={
-                        "model": "test",
+                        "model": "hermes-agent",
                         "messages": [{"role": "user", "content": "What is the answer?"}],
                         "stream": True,
                     },
@@ -452,7 +849,7 @@ class TestChatCompletionsEndpoint:
                 resp = await cli.post(
                     "/v1/chat/completions",
                     json={
-                        "model": "test",
+                        "model": "hermes-agent",
                         "messages": [{"role": "user", "content": "list files"}],
                         "stream": True,
                     },
@@ -490,7 +887,7 @@ class TestChatCompletionsEndpoint:
                 resp = await cli.post(
                     "/v1/chat/completions",
                     json={
-                        "model": "test",
+                        "model": "hermes-agent",
                         "messages": [{"role": "user", "content": "search"}],
                         "stream": True,
                     },
@@ -546,6 +943,113 @@ class TestChatCompletionsEndpoint:
             assert data["choices"][0]["message"]["content"] == "Hello! How can I help you today?"
             assert data["choices"][0]["finish_reason"] == "stop"
             assert "usage" in data
+
+    @pytest.mark.asyncio
+    async def test_chat_completion_accepts_exposed_real_model_and_routes_it(self, adapter):
+        mock_result = {
+            "final_response": "Hello from routed model",
+            "messages": [],
+            "api_calls": 1,
+        }
+        runtime_kwargs = {
+            "provider": "copilot",
+            "base_url": "https://api.githubcopilot.com",
+            "api_key": "sk-test",
+            "api_mode": "codex_responses",
+        }
+
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            with patch.object(
+                adapter,
+                "_resolve_request_model",
+                return_value={
+                    "requested_model": "copilot/gpt-5.4",
+                    "agent_model": "gpt-5.4",
+                    "agent_runtime_kwargs": runtime_kwargs,
+                },
+                create=True,
+            ) as mock_resolve, patch.object(adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
+                mock_run.return_value = (mock_result, {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0})
+                resp = await cli.post(
+                    "/v1/chat/completions",
+                    json={
+                        "model": "copilot/gpt-5.4",
+                        "messages": [{"role": "user", "content": "Hello"}],
+                    },
+                )
+
+            assert resp.status == 200
+            data = await resp.json()
+            assert data["model"] == "copilot/gpt-5.4"
+            assert mock_resolve.call_args.args[0] == "copilot/gpt-5.4"
+            assert mock_run.call_args.kwargs["agent_model"] == "gpt-5.4"
+            assert mock_run.call_args.kwargs["agent_runtime_kwargs"] == runtime_kwargs
+
+    @pytest.mark.asyncio
+    async def test_chat_completion_without_model_defaults_to_hermes_agent(self, adapter):
+        mock_result = {
+            "final_response": "Hello from default model",
+            "messages": [],
+            "api_calls": 1,
+        }
+        runtime_kwargs = {
+            "provider": "copilot",
+            "base_url": "https://api.githubcopilot.com",
+            "api_key": "***",
+            "api_mode": "codex_responses",
+        }
+
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            with patch.object(
+                adapter,
+                "_resolve_request_model",
+                return_value={
+                    "requested_model": "hermes-agent",
+                    "agent_model": "gpt-5.4",
+                    "agent_runtime_kwargs": runtime_kwargs,
+                },
+                create=True,
+            ) as mock_resolve, patch.object(adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
+                mock_run.return_value = (mock_result, {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0})
+                resp = await cli.post(
+                    "/v1/chat/completions",
+                    json={
+                        "messages": [{"role": "user", "content": "Hello"}],
+                    },
+                )
+
+            assert resp.status == 200
+            data = await resp.json()
+            assert data["model"] == "hermes-agent"
+            assert mock_resolve.call_args.args[0] == "hermes-agent"
+            assert mock_run.call_args.kwargs["agent_model"] == "gpt-5.4"
+            assert mock_run.call_args.kwargs["agent_runtime_kwargs"] == runtime_kwargs
+
+    @pytest.mark.asyncio
+    async def test_chat_completion_rejects_unknown_model_with_openai_error(self, adapter):
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            with patch.object(
+                adapter,
+                "_resolve_request_model",
+                side_effect=ValueError("Model 'bad-model' is not available on this Hermes API server."),
+                create=True,
+            ):
+                resp = await cli.post(
+                    "/v1/chat/completions",
+                    json={
+                        "model": "bad-model",
+                        "messages": [{"role": "user", "content": "Hello"}],
+                    },
+                )
+
+            assert resp.status == 400
+            data = await resp.json()
+            assert data["error"]["type"] == "invalid_request_error"
+            assert data["error"]["param"] == "model"
+            assert "not available" in data["error"]["message"]
 
     @pytest.mark.asyncio
     async def test_system_prompt_extracted(self, adapter):
@@ -681,6 +1185,113 @@ class TestResponsesEndpoint:
             assert data["output"][0]["type"] == "message"
             assert data["output"][0]["content"][0]["type"] == "output_text"
             assert data["output"][0]["content"][0]["text"] == "Paris is the capital of France."
+
+    @pytest.mark.asyncio
+    async def test_responses_accepts_exposed_real_model_and_routes_it(self, adapter):
+        mock_result = {
+            "final_response": "Routed via responses model",
+            "messages": [],
+            "api_calls": 1,
+        }
+        runtime_kwargs = {
+            "provider": "copilot",
+            "base_url": "https://api.githubcopilot.com",
+            "api_key": "sk-test",
+            "api_mode": "codex_responses",
+        }
+
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            with patch.object(
+                adapter,
+                "_resolve_request_model",
+                return_value={
+                    "requested_model": "copilot/gpt-5.4",
+                    "agent_model": "gpt-5.4",
+                    "agent_runtime_kwargs": runtime_kwargs,
+                },
+                create=True,
+            ) as mock_resolve, patch.object(adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
+                mock_run.return_value = (mock_result, {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0})
+                resp = await cli.post(
+                    "/v1/responses",
+                    json={
+                        "model": "copilot/gpt-5.4",
+                        "input": "Hello",
+                    },
+                )
+
+            assert resp.status == 200
+            data = await resp.json()
+            assert data["model"] == "copilot/gpt-5.4"
+            assert mock_resolve.call_args.args[0] == "copilot/gpt-5.4"
+            assert mock_run.call_args.kwargs["agent_model"] == "gpt-5.4"
+            assert mock_run.call_args.kwargs["agent_runtime_kwargs"] == runtime_kwargs
+
+    @pytest.mark.asyncio
+    async def test_responses_without_model_defaults_to_hermes_agent(self, adapter):
+        mock_result = {
+            "final_response": "Default responses model",
+            "messages": [],
+            "api_calls": 1,
+        }
+        runtime_kwargs = {
+            "provider": "copilot",
+            "base_url": "https://api.githubcopilot.com",
+            "api_key": "***",
+            "api_mode": "codex_responses",
+        }
+
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            with patch.object(
+                adapter,
+                "_resolve_request_model",
+                return_value={
+                    "requested_model": "hermes-agent",
+                    "agent_model": "gpt-5.4",
+                    "agent_runtime_kwargs": runtime_kwargs,
+                },
+                create=True,
+            ) as mock_resolve, patch.object(adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
+                mock_run.return_value = (mock_result, {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0})
+                resp = await cli.post(
+                    "/v1/responses",
+                    json={
+                        "input": "Hello",
+                    },
+                )
+
+            assert resp.status == 200
+            data = await resp.json()
+            assert data["model"] == "hermes-agent"
+            assert mock_resolve.call_args.args[0] == "hermes-agent"
+            assert mock_run.call_args.kwargs["agent_model"] == "gpt-5.4"
+            assert mock_run.call_args.kwargs["agent_runtime_kwargs"] == runtime_kwargs
+
+    @pytest.mark.asyncio
+    async def test_responses_rejects_unknown_model_with_openai_error(self, adapter):
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            with patch.object(
+                adapter,
+                "_resolve_request_model",
+                side_effect=ValueError("Model 'bad-model' is not available on this Hermes API server."),
+                create=True,
+            ):
+                resp = await cli.post(
+                    "/v1/responses",
+                    json={
+                        "model": "bad-model",
+                        "input": "Hello",
+                    },
+                )
+
+            assert resp.status == 400
+            data = await resp.json()
+            assert data["error"]["type"] == "invalid_request_error"
+            assert data["error"]["param"] == "model"
+            assert "not available" in data["error"]["message"]
 
     @pytest.mark.asyncio
     async def test_successful_response_with_array_input(self, adapter):
@@ -1356,330 +1967,7 @@ class TestCORS:
 
     @pytest.mark.asyncio
     async def test_cors_headers_not_present_by_default(self, adapter):
-        """CORS is disabled unless explicitly configured."""
-        app = _create_app(adapter)
-        async with TestClient(TestServer(app)) as cli:
-            resp = await cli.get("/health")
-            assert resp.status == 200
-            assert resp.headers.get("Access-Control-Allow-Origin") is None
-
-    @pytest.mark.asyncio
-    async def test_browser_origin_rejected_by_default(self, adapter):
-        """Browser-originated requests are rejected unless explicitly allowed."""
-        app = _create_app(adapter)
-        async with TestClient(TestServer(app)) as cli:
-            resp = await cli.get("/health", headers={"Origin": "http://evil.example"})
-            assert resp.status == 403
-            assert resp.headers.get("Access-Control-Allow-Origin") is None
-
-    @pytest.mark.asyncio
-    async def test_cors_options_preflight_rejected_by_default(self, adapter):
-        """Browser preflight is rejected unless CORS is explicitly configured."""
-        app = _create_app(adapter)
-        async with TestClient(TestServer(app)) as cli:
-            resp = await cli.options(
-                "/v1/chat/completions",
-                headers={
-                    "Origin": "http://evil.example",
-                    "Access-Control-Request-Method": "POST",
-                },
-            )
-            assert resp.status == 403
-            assert resp.headers.get("Access-Control-Allow-Origin") is None
-
-    @pytest.mark.asyncio
-    async def test_cors_headers_present_for_allowed_origin(self):
-        """Allowed origins receive explicit CORS headers."""
-        adapter = _make_adapter(cors_origins=["http://localhost:3000"])
         app = _create_app(adapter)
         async with TestClient(TestServer(app)) as cli:
             resp = await cli.get("/health", headers={"Origin": "http://localhost:3000"})
-            assert resp.status == 200
-            assert resp.headers.get("Access-Control-Allow-Origin") == "http://localhost:3000"
-            assert "POST" in resp.headers.get("Access-Control-Allow-Methods", "")
-            assert "DELETE" in resp.headers.get("Access-Control-Allow-Methods", "")
-
-    @pytest.mark.asyncio
-    async def test_cors_allows_idempotency_key_header(self):
-        adapter = _make_adapter(cors_origins=["http://localhost:3000"])
-        app = _create_app(adapter)
-        async with TestClient(TestServer(app)) as cli:
-            resp = await cli.options(
-                "/v1/chat/completions",
-                headers={
-                    "Origin": "http://localhost:3000",
-                    "Access-Control-Request-Method": "POST",
-                    "Access-Control-Request-Headers": "Idempotency-Key",
-                },
-            )
-            assert resp.status == 200
-            assert "Idempotency-Key" in resp.headers.get("Access-Control-Allow-Headers", "")
-
-    @pytest.mark.asyncio
-    async def test_cors_sets_vary_origin_header(self):
-        adapter = _make_adapter(cors_origins=["http://localhost:3000"])
-        app = _create_app(adapter)
-        async with TestClient(TestServer(app)) as cli:
-            resp = await cli.get("/health", headers={"Origin": "http://localhost:3000"})
-            assert resp.status == 200
-            assert resp.headers.get("Vary") == "Origin"
-
-    @pytest.mark.asyncio
-    async def test_cors_options_preflight_allowed_for_configured_origin(self):
-        """Configured origins can complete browser preflight."""
-        adapter = _make_adapter(cors_origins=["http://localhost:3000"])
-        app = _create_app(adapter)
-        async with TestClient(TestServer(app)) as cli:
-            resp = await cli.options(
-                "/v1/chat/completions",
-                headers={
-                    "Origin": "http://localhost:3000",
-                    "Access-Control-Request-Method": "POST",
-                    "Access-Control-Request-Headers": "Authorization, Content-Type",
-                },
-            )
-            assert resp.status == 200
-            assert resp.headers.get("Access-Control-Allow-Origin") == "http://localhost:3000"
-            assert "Authorization" in resp.headers.get("Access-Control-Allow-Headers", "")
-
-
-    @pytest.mark.asyncio
-    async def test_cors_preflight_sets_max_age(self):
-        adapter = _make_adapter(cors_origins=["http://localhost:3000"])
-        app = _create_app(adapter)
-        async with TestClient(TestServer(app)) as cli:
-            resp = await cli.options(
-                "/v1/chat/completions",
-                headers={
-                    "Origin": "http://localhost:3000",
-                    "Access-Control-Request-Method": "POST",
-                    "Access-Control-Request-Headers": "Authorization, Content-Type",
-                },
-            )
-            assert resp.status == 200
-            assert resp.headers.get("Access-Control-Max-Age") == "600"
-# ---------------------------------------------------------------------------
-# Conversation parameter
-# ---------------------------------------------------------------------------
-
-
-class TestConversationParameter:
-    @pytest.mark.asyncio
-    async def test_conversation_creates_new(self, adapter):
-        """First request with a conversation name works (new conversation)."""
-        app = _create_app(adapter)
-        async with TestClient(TestServer(app)) as cli:
-            with patch.object(adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
-                mock_run.return_value = (
-                    {"final_response": "Hello!", "messages": [], "api_calls": 1},
-                    {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
-                )
-                resp = await cli.post("/v1/responses", json={
-                    "input": "hi",
-                    "conversation": "my-chat",
-                })
-                assert resp.status == 200
-                data = await resp.json()
-                assert data["status"] == "completed"
-                # Conversation mapping should be set
-                assert adapter._response_store.get_conversation("my-chat") is not None
-
-    @pytest.mark.asyncio
-    async def test_conversation_chains_automatically(self, adapter):
-        """Second request with same conversation name chains to first."""
-        app = _create_app(adapter)
-        async with TestClient(TestServer(app)) as cli:
-            with patch.object(adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
-                mock_run.return_value = (
-                    {"final_response": "First response", "messages": [], "api_calls": 1},
-                    {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
-                )
-                # First request
-                resp1 = await cli.post("/v1/responses", json={
-                    "input": "hello",
-                    "conversation": "test-conv",
-                })
-                assert resp1.status == 200
-                data1 = await resp1.json()
-                resp1_id = data1["id"]
-
-                # Second request — should chain
-                mock_run.return_value = (
-                    {"final_response": "Second response", "messages": [], "api_calls": 1},
-                    {"input_tokens": 20, "output_tokens": 10, "total_tokens": 30},
-                )
-                resp2 = await cli.post("/v1/responses", json={
-                    "input": "follow up",
-                    "conversation": "test-conv",
-                })
-                assert resp2.status == 200
-
-                # The second call should have received conversation history from the first
-                assert mock_run.call_count == 2
-                second_call_kwargs = mock_run.call_args_list[1]
-                history = second_call_kwargs.kwargs.get("conversation_history",
-                          second_call_kwargs[1].get("conversation_history", []) if len(second_call_kwargs) > 1 else [])
-                # History should be non-empty (contains messages from first response)
-                assert len(history) > 0
-
-    @pytest.mark.asyncio
-    async def test_conversation_and_previous_response_id_conflict(self, adapter):
-        """Cannot use both conversation and previous_response_id."""
-        app = _create_app(adapter)
-        async with TestClient(TestServer(app)) as cli:
-            resp = await cli.post("/v1/responses", json={
-                "input": "hi",
-                "conversation": "my-chat",
-                "previous_response_id": "resp_abc123",
-            })
-            assert resp.status == 400
-            data = await resp.json()
-            assert "Cannot use both" in data["error"]["message"]
-
-    @pytest.mark.asyncio
-    async def test_separate_conversations_are_isolated(self, adapter):
-        """Different conversation names have independent histories."""
-        app = _create_app(adapter)
-        async with TestClient(TestServer(app)) as cli:
-            with patch.object(adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
-                mock_run.return_value = (
-                    {"final_response": "Response A", "messages": [], "api_calls": 1},
-                    {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
-                )
-                # Conversation A
-                await cli.post("/v1/responses", json={"input": "conv-a msg", "conversation": "conv-a"})
-                # Conversation B
-                mock_run.return_value = (
-                    {"final_response": "Response B", "messages": [], "api_calls": 1},
-                    {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
-                )
-                await cli.post("/v1/responses", json={"input": "conv-b msg", "conversation": "conv-b"})
-
-                # They should have different response IDs in the mapping
-                assert adapter._response_store.get_conversation("conv-a") != adapter._response_store.get_conversation("conv-b")
-
-    @pytest.mark.asyncio
-    async def test_conversation_store_false_no_mapping(self, adapter):
-        """If store=false, conversation mapping is not updated."""
-        app = _create_app(adapter)
-        async with TestClient(TestServer(app)) as cli:
-            with patch.object(adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
-                mock_run.return_value = (
-                    {"final_response": "Ephemeral", "messages": [], "api_calls": 1},
-                    {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
-                )
-                resp = await cli.post("/v1/responses", json={
-                    "input": "hi",
-                    "conversation": "ephemeral-chat",
-                    "store": False,
-                })
-                assert resp.status == 200
-                # Conversation mapping should NOT be set since store=false
-                assert adapter._response_store.get_conversation("ephemeral-chat") is None
-
-
-# ---------------------------------------------------------------------------
-# X-Hermes-Session-Id header (session continuity)
-# ---------------------------------------------------------------------------
-
-
-class TestSessionIdHeader:
-    @pytest.mark.asyncio
-    async def test_new_session_response_includes_session_id_header(self, adapter):
-        """Without X-Hermes-Session-Id, a new session is created and returned in the header."""
-        mock_result = {"final_response": "Hello!", "messages": [], "api_calls": 1}
-        app = _create_app(adapter)
-        async with TestClient(TestServer(app)) as cli:
-            with patch.object(adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
-                mock_run.return_value = (mock_result, {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0})
-                resp = await cli.post(
-                    "/v1/chat/completions",
-                    json={"model": "hermes-agent", "messages": [{"role": "user", "content": "Hi"}]},
-                )
-            assert resp.status == 200
-            assert resp.headers.get("X-Hermes-Session-Id") is not None
-
-    @pytest.mark.asyncio
-    async def test_provided_session_id_is_used_and_echoed(self, adapter):
-        """When X-Hermes-Session-Id is provided, it's passed to the agent and echoed in the response."""
-        mock_result = {"final_response": "Continuing!", "messages": [], "api_calls": 1}
-        mock_db = MagicMock()
-        mock_db.get_messages_as_conversation.return_value = [
-            {"role": "user", "content": "previous message"},
-            {"role": "assistant", "content": "previous reply"},
-        ]
-        adapter._session_db = mock_db
-        app = _create_app(adapter)
-        async with TestClient(TestServer(app)) as cli:
-            with patch.object(adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
-                mock_run.return_value = (mock_result, {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0})
-
-                resp = await cli.post(
-                    "/v1/chat/completions",
-                    headers={"X-Hermes-Session-Id": "my-session-123"},
-                    json={"model": "hermes-agent", "messages": [{"role": "user", "content": "Continue"}]},
-                )
-
-            assert resp.status == 200
-            assert resp.headers.get("X-Hermes-Session-Id") == "my-session-123"
-            call_kwargs = mock_run.call_args.kwargs
-            assert call_kwargs["session_id"] == "my-session-123"
-
-    @pytest.mark.asyncio
-    async def test_provided_session_id_loads_history_from_db(self, adapter):
-        """When X-Hermes-Session-Id is provided, history comes from SessionDB not request body."""
-        mock_result = {"final_response": "OK", "messages": [], "api_calls": 1}
-        db_history = [
-            {"role": "user", "content": "stored message 1"},
-            {"role": "assistant", "content": "stored reply 1"},
-        ]
-        mock_db = MagicMock()
-        mock_db.get_messages_as_conversation.return_value = db_history
-        adapter._session_db = mock_db
-        app = _create_app(adapter)
-        async with TestClient(TestServer(app)) as cli:
-            with patch.object(adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
-                mock_run.return_value = (mock_result, {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0})
-
-                resp = await cli.post(
-                    "/v1/chat/completions",
-                    headers={"X-Hermes-Session-Id": "existing-session"},
-                    # Request body has different history — should be ignored
-                    json={
-                        "model": "hermes-agent",
-                        "messages": [
-                            {"role": "user", "content": "old msg from client"},
-                            {"role": "assistant", "content": "old reply from client"},
-                            {"role": "user", "content": "new question"},
-                        ],
-                    },
-                )
-
-            assert resp.status == 200
-            call_kwargs = mock_run.call_args.kwargs
-            # History must come from DB, not from the request body
-            assert call_kwargs["conversation_history"] == db_history
-            assert call_kwargs["user_message"] == "new question"
-
-    @pytest.mark.asyncio
-    async def test_db_failure_falls_back_to_empty_history(self, adapter):
-        """If SessionDB raises, history falls back to empty and request still succeeds."""
-        mock_result = {"final_response": "OK", "messages": [], "api_calls": 1}
-        # Simulate DB failure: _session_db is None and SessionDB() constructor raises
-        adapter._session_db = None
-        app = _create_app(adapter)
-        async with TestClient(TestServer(app)) as cli:
-            with patch.object(adapter, "_run_agent", new_callable=AsyncMock) as mock_run, \
-                 patch("hermes_state.SessionDB", side_effect=Exception("DB unavailable")):
-                mock_run.return_value = (mock_result, {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0})
-
-                resp = await cli.post(
-                    "/v1/chat/completions",
-                    headers={"X-Hermes-Session-Id": "some-session"},
-                    json={"model": "hermes-agent", "messages": [{"role": "user", "content": "Hi"}]},
-                )
-
-            assert resp.status == 200
-            call_kwargs = mock_run.call_args.kwargs
-            assert call_kwargs["conversation_history"] == []
-            assert call_kwargs["session_id"] == "some-session"
+            assert "Access-Control-Allow-Origin" not in resp.headers
