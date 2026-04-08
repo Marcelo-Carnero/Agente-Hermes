@@ -5316,6 +5316,11 @@ For more help on a command:
         help="How to handle skill name conflicts (default: skip)"
     )
     claw_migrate.add_argument(
+        "--include-sessions",
+        action="store_true",
+        help="Include chat session history in the migration (off by default)"
+    )
+    claw_migrate.add_argument(
         "--yes", "-y",
         action="store_true",
         help="Skip confirmation prompts"
