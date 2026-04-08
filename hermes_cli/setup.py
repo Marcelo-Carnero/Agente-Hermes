@@ -2213,6 +2213,37 @@ def _setup_webhooks():
     print_info("   Open config in your editor:  hermes config edit")
 
 
+def _setup_zulip(config: dict):
+    """Configure Zulip bot integration."""
+    print_info("Create a bot at your Zulip organization settings → Bots → Add a new bot")
+    site_url = prompt("Zulip site URL (e.g., https://zulip.example.com)")
+    if site_url:
+        save_env_value("ZULIP_SITE_URL", site_url)
+    bot_email = prompt("Zulip bot email address")
+    if bot_email:
+        save_env_value("ZULIP_BOT_EMAIL", bot_email)
+    api_key = prompt("Zulip bot API key", password=True)
+    if api_key:
+        save_env_value("ZULIP_API_KEY", api_key)
+        print_success("Zulip bot configured")
+    # Optional: home stream/topic for cron delivery
+    home_stream = prompt("Home stream for cron delivery (leave empty to skip)")
+    if home_stream:
+        home_topic = prompt("Home topic (default: hermes)") or "hermes"
+        save_env_value("ZULIP_HOME_STREAM", home_stream)
+        save_env_value("ZULIP_HOME_TOPIC", home_topic)
+    # Allowed users (optional)
+    allowed_users = prompt("Allowed users' email (comma-separated, leave empty for open access)")
+    if allowed_users:
+        save_env_value("ZULIP_ALLOWED_USERS", allowed_users.replace(" ", ""))
+        print_success("Zulip allowlist configured")
+    print()
+    print_info("To get your Zulip credentials:")
+    print_info("  1. Go to your Zulip organization settings")
+    print_info("  2. Navigate to Bots → Add a new bot")
+    print_info("  3. Copy the bot email and API key")
+
+
 # Platform registry for the gateway checklist
 _GATEWAY_PLATFORMS = [
     ("Telegram", "TELEGRAM_BOT_TOKEN", _setup_telegram),
@@ -2221,6 +2252,7 @@ _GATEWAY_PLATFORMS = [
     ("Matrix", "MATRIX_ACCESS_TOKEN", _setup_matrix),
     ("Mattermost", "MATTERMOST_TOKEN", _setup_mattermost),
     ("WhatsApp", "WHATSAPP_ENABLED", _setup_whatsapp),
+    ("Zulip", "ZULIP_BOT_EMAIL", _setup_zulip),
     ("Webhooks (GitHub, GitLab, etc.)", "WEBHOOK_ENABLED", _setup_webhooks),
 ]
 
@@ -2251,490 +2283,9 @@ def setup_gateway(config: dict):
         print_info("No platforms selected. Run 'hermes setup gateway' later to configure.")
         return
 
-            # Home channel setup with better guidance
-            print()
-            print_info("📬 Home Channel: where Hermes delivers cron job results,")
-            print_info("   cross-platform messages, and notifications.")
-            print_info("   For Telegram DMs, this is your user ID (same as above).")
-
-            first_user_id = allowed_users.split(",")[0].strip() if allowed_users else ""
-            if first_user_id:
-                if prompt_yes_no(
-                    f"Use your user ID ({first_user_id}) as the home channel?", True
-                ):
-                    save_env_value("TELEGRAM_HOME_CHANNEL", first_user_id)
-                    print_success(f"Telegram home channel set to {first_user_id}")
-                else:
-                    home_channel = prompt(
-                        "Home channel ID (or leave empty to set later with /set-home in Telegram)"
-                    )
-                    if home_channel:
-                        save_env_value("TELEGRAM_HOME_CHANNEL", home_channel)
-            else:
-                print_info(
-                    "   You can also set this later by typing /set-home in your Telegram chat."
-                )
-                home_channel = prompt("Home channel ID (leave empty to set later)")
-                if home_channel:
-                    save_env_value("TELEGRAM_HOME_CHANNEL", home_channel)
-
-    # Check/update existing Telegram allowlist
-    elif existing_telegram:
-        existing_allowlist = get_env_value("TELEGRAM_ALLOWED_USERS")
-        if not existing_allowlist:
-            print_info("⚠️  Telegram has no user allowlist - anyone can use your bot!")
-            if prompt_yes_no("Add allowed users now?", True):
-                print_info("   To find your Telegram user ID: message @userinfobot")
-                allowed_users = prompt("Allowed user IDs (comma-separated)")
-                if allowed_users:
-                    save_env_value(
-                        "TELEGRAM_ALLOWED_USERS", allowed_users.replace(" ", "")
-                    )
-                    print_success("Telegram allowlist configured")
-
-    # ── Discord ──
-    existing_discord = get_env_value("DISCORD_BOT_TOKEN")
-    if existing_discord:
-        print_info("Discord: already configured")
-        if prompt_yes_no("Reconfigure Discord?", False):
-            existing_discord = None
-
-    if not existing_discord and prompt_yes_no("Set up Discord bot?", False):
-        print_info("Create a bot at https://discord.com/developers/applications")
-        token = prompt("Discord bot token", password=True)
-        if token:
-            save_env_value("DISCORD_BOT_TOKEN", token)
-            print_success("Discord token saved")
-
-            # Allowed users (security)
-            print()
-            print_info("🔒 Security: Restrict who can use your bot")
-            print_info("   To find your Discord user ID:")
-            print_info("   1. Enable Developer Mode in Discord settings")
-            print_info("   2. Right-click your name → Copy ID")
-            print()
-            print_info(
-                "   You can also use Discord usernames (resolved on gateway start)."
-            )
-            print()
-            existing_allowlist = get_env_value("DISCORD_ALLOWED_USERS")
-            if existing_allowlist:
-                print_info(f"   Current allowlist: {existing_allowlist}")
-            allowed_users = prompt(
-                "Allowed user IDs or usernames (comma-separated, leave empty to "
-                + ("keep current" if existing_allowlist else "allow open access")
-                + ")"
-            )
-            if allowed_users:
-                # Clean up common prefixes (user:123, <@123>, <@!123>)
-                cleaned_ids = []
-                for uid in allowed_users.replace(" ", "").split(","):
-                    uid = uid.strip()
-                    if uid.startswith("<@") and uid.endswith(">"):
-                        uid = uid.lstrip("<@!").rstrip(">")
-                    if uid.lower().startswith("user:"):
-                        uid = uid[5:]
-                    if uid:
-                        cleaned_ids.append(uid)
-                save_env_value("DISCORD_ALLOWED_USERS", ",".join(cleaned_ids))
-                print_success("Discord allowlist configured")
-            elif existing_allowlist:
-                print_success(
-                    f"Keeping existing Discord allowlist: {existing_allowlist}"
-                )
-            else:
-                print_info(
-                    "⚠️  No allowlist set - anyone in servers with your bot can use it!"
-                )
-
-            # Home channel setup with better guidance
-            print()
-            print_info("📬 Home Channel: where Hermes delivers cron job results,")
-            print_info("   cross-platform messages, and notifications.")
-            print_info(
-                "   To get a channel ID: right-click a channel → Copy Channel ID"
-            )
-            print_info("   (requires Developer Mode in Discord settings)")
-            print_info(
-                "   You can also set this later by typing /set-home in a Discord channel."
-            )
-            home_channel = prompt(
-                "Home channel ID (leave empty to set later with /set-home)"
-            )
-            if home_channel:
-                save_env_value("DISCORD_HOME_CHANNEL", home_channel)
-
-    # Check/update existing Discord allowlist
-    elif existing_discord:
-        existing_allowlist = get_env_value("DISCORD_ALLOWED_USERS")
-        if not existing_allowlist:
-            print_info("⚠️  Discord has no user allowlist - anyone can use your bot!")
-            if prompt_yes_no("Add allowed users now?", True):
-                print_info(
-                    "   To find Discord ID: Enable Developer Mode, right-click name → Copy ID"
-                )
-                allowed_users = prompt("Allowed user IDs (comma-separated)")
-                if allowed_users:
-                    # Clean up common prefixes (user:123, <@123>, <@!123>)
-                    cleaned_ids = []
-                    for uid in allowed_users.replace(" ", "").split(","):
-                        uid = uid.strip()
-                        if uid.startswith("<@") and uid.endswith(">"):
-                            uid = uid.lstrip("<@!").rstrip(">")
-                        if uid.lower().startswith("user:"):
-                            uid = uid[5:]
-                        if uid:
-                            cleaned_ids.append(uid)
-                    save_env_value(
-                        "DISCORD_ALLOWED_USERS", ",".join(cleaned_ids)
-                    )
-                    print_success("Discord allowlist configured")
-
-    # ── Slack ──
-    existing_slack = get_env_value("SLACK_BOT_TOKEN")
-    if existing_slack:
-        print_info("Slack: already configured")
-        if prompt_yes_no("Reconfigure Slack?", False):
-            existing_slack = None
-
-    if not existing_slack and prompt_yes_no("Set up Slack bot?", False):
-        print_info("Steps to create a Slack app:")
-        print_info(
-            "   1. Go to https://api.slack.com/apps → Create New App (from scratch)"
-        )
-        print_info("   2. Enable Socket Mode: Settings → Socket Mode → Enable")
-        print_info("      • Create an App-Level Token with 'connections:write' scope")
-        print_info("   3. Add Bot Token Scopes: Features → OAuth & Permissions")
-        print_info("      Required scopes: chat:write, app_mentions:read,")
-        print_info("      channels:history, channels:read, im:history,")
-        print_info("      im:read, im:write, users:read, files:write")
-        print_info("      Optional for private channels: groups:history")
-        print_info("   4. Subscribe to Events: Features → Event Subscriptions → Enable")
-        print_info("      Required events: message.im, message.channels, app_mention")
-        print_info("      Optional for private channels: message.groups")
-        print_warning("   ⚠ Without message.channels the bot will ONLY work in DMs,")
-        print_warning("     not public channels.")
-        print_info("   5. Install to Workspace: Settings → Install App")
-        print_info("   6. Reinstall the app after any scope or event changes")
-        print_info(
-            "   7. After installing, invite the bot to channels: /invite @YourBot"
-        )
-        print()
-        print_info(
-            "   Full guide: https://hermes-agent.nousresearch.com/docs/user-guide/messaging/slack/"
-        )
-        print()
-        bot_token = prompt("Slack Bot Token (xoxb-...)", password=True)
-        if bot_token:
-            save_env_value("SLACK_BOT_TOKEN", bot_token)
-            app_token = prompt("Slack App Token (xapp-...)", password=True)
-            if app_token:
-                save_env_value("SLACK_APP_TOKEN", app_token)
-            print_success("Slack tokens saved")
-
-            print()
-            print_info("🔒 Security: Restrict who can use your bot")
-            print_info(
-                "   To find a Member ID: click a user's name → View full profile → ⋮ → Copy member ID"
-            )
-            print()
-            existing_allowlist = get_env_value("SLACK_ALLOWED_USERS")
-            if existing_allowlist:
-                print_info(f"   Current allowlist: {existing_allowlist}")
-            allowed_users = prompt(
-                "Allowed user IDs (comma-separated, leave empty to "
-                + ("keep current" if existing_allowlist else "deny everyone except paired users")
-                + ")"
-            )
-            if allowed_users:
-                save_env_value("SLACK_ALLOWED_USERS", allowed_users.replace(" ", ""))
-                print_success("Slack allowlist configured")
-            elif existing_allowlist:
-                print_success(
-                    f"Keeping existing Slack allowlist: {existing_allowlist}"
-                )
-            else:
-                print_warning(
-                    "⚠️  No Slack allowlist set - unpaired users will be denied by default."
-                )
-                print_info(
-                    "   Set SLACK_ALLOW_ALL_USERS=true or GATEWAY_ALLOW_ALL_USERS=true only if you intentionally want open workspace access."
-                )
-
-    # ── Matrix ──
-    existing_matrix = get_env_value("MATRIX_ACCESS_TOKEN") or get_env_value("MATRIX_PASSWORD")
-    if existing_matrix:
-        print_info("Matrix: already configured")
-        if prompt_yes_no("Reconfigure Matrix?", False):
-            existing_matrix = None
-
-    if not existing_matrix and prompt_yes_no("Set up Matrix?", False):
-        print_info("Works with any Matrix homeserver (Synapse, Conduit, Dendrite, or matrix.org).")
-        print_info("   1. Create a bot user on your homeserver, or use your own account")
-        print_info("   2. Get an access token from Element, or provide user ID + password")
-        print()
-        homeserver = prompt("Homeserver URL (e.g. https://matrix.example.org)")
-        if homeserver:
-            save_env_value("MATRIX_HOMESERVER", homeserver.rstrip("/"))
-
-        print()
-        print_info("Auth: provide an access token (recommended), or user ID + password.")
-        token = prompt("Access token (leave empty for password login)", password=True)
-        if token:
-            save_env_value("MATRIX_ACCESS_TOKEN", token)
-            user_id = prompt("User ID (@bot:server — optional, will be auto-detected)")
-            if user_id:
-                save_env_value("MATRIX_USER_ID", user_id)
-            print_success("Matrix access token saved")
-        else:
-            user_id = prompt("User ID (@bot:server)")
-            if user_id:
-                save_env_value("MATRIX_USER_ID", user_id)
-            password = prompt("Password", password=True)
-            if password:
-                save_env_value("MATRIX_PASSWORD", password)
-                print_success("Matrix credentials saved")
-
-        if token or get_env_value("MATRIX_PASSWORD"):
-            # E2EE
-            print()
-            want_e2ee = prompt_yes_no("Enable end-to-end encryption (E2EE)?", False)
-            if want_e2ee:
-                save_env_value("MATRIX_ENCRYPTION", "true")
-                print_success("E2EE enabled")
-
-            # Auto-install matrix-nio
-            matrix_pkg = "matrix-nio[e2e]" if want_e2ee else "matrix-nio"
-            try:
-                __import__("nio")
-            except ImportError:
-                print_info(f"Installing {matrix_pkg}...")
-                import subprocess
-
-                uv_bin = shutil.which("uv")
-                if uv_bin:
-                    result = subprocess.run(
-                        [uv_bin, "pip", "install", "--python", sys.executable, matrix_pkg],
-                        capture_output=True,
-                        text=True,
-                    )
-                else:
-                    result = subprocess.run(
-                        [sys.executable, "-m", "pip", "install", matrix_pkg],
-                        capture_output=True,
-                        text=True,
-                    )
-                if result.returncode == 0:
-                    print_success(f"{matrix_pkg} installed")
-                else:
-                    print_warning(f"Install failed — run manually: pip install '{matrix_pkg}'")
-                    if result.stderr:
-                        print_info(f"  Error: {result.stderr.strip().splitlines()[-1]}")
-
-            # Allowed users
-            print()
-            print_info("🔒 Security: Restrict who can use your bot")
-            print_info("   Matrix user IDs look like @username:server")
-            print()
-            existing_allowlist = get_env_value("MATRIX_ALLOWED_USERS")
-            if existing_allowlist:
-                print_info(f"   Current allowlist: {existing_allowlist}")
-            allowed_users = prompt(
-                "Allowed user IDs (comma-separated, leave empty to "
-                + ("keep current" if existing_allowlist else "allow open access")
-                + ")"
-            )
-            if allowed_users:
-                save_env_value("MATRIX_ALLOWED_USERS", allowed_users.replace(" ", ""))
-                print_success("Matrix allowlist configured")
-            elif existing_allowlist:
-                print_success(
-                    f"Keeping existing Matrix allowlist: {existing_allowlist}"
-                )
-            else:
-                print_info(
-                    "⚠️  No allowlist set - anyone who can message the bot can use it!"
-                )
-
-            # Home room
-            print()
-            print_info("📬 Home Room: where Hermes delivers cron job results and notifications.")
-            print_info("   Room IDs look like !abc123:server (shown in Element room settings)")
-            print_info("   You can also set this later by typing /set-home in a Matrix room.")
-            home_room = prompt("Home room ID (leave empty to set later with /set-home)")
-            if home_room:
-                save_env_value("MATRIX_HOME_ROOM", home_room)
-
-    # ── Mattermost ──
-    existing_mattermost = get_env_value("MATTERMOST_TOKEN")
-    if existing_mattermost:
-        print_info("Mattermost: already configured")
-        if prompt_yes_no("Reconfigure Mattermost?", False):
-            existing_mattermost = None
-
-    if not existing_mattermost and prompt_yes_no("Set up Mattermost?", False):
-        print_info("Works with any self-hosted Mattermost instance.")
-        print_info("   1. In Mattermost: Integrations → Bot Accounts → Add Bot Account")
-        print_info("   2. Copy the bot token")
-        print()
-        mm_url = prompt("Mattermost server URL (e.g. https://mm.example.com)")
-        if mm_url:
-            save_env_value("MATTERMOST_URL", mm_url.rstrip("/"))
-        token = prompt("Bot token", password=True)
-        if token:
-            save_env_value("MATTERMOST_TOKEN", token)
-            print_success("Mattermost token saved")
-
-            # Allowed users
-            print()
-            print_info("🔒 Security: Restrict who can use your bot")
-            print_info("   To find your user ID: click your avatar → Profile")
-            print_info("   or use the API: GET /api/v4/users/me")
-            print()
-            existing_allowlist = get_env_value("MATTERMOST_ALLOWED_USERS")
-            if existing_allowlist:
-                print_info(f"   Current allowlist: {existing_allowlist}")
-            allowed_users = prompt(
-                "Allowed user IDs (comma-separated, leave empty to "
-                + ("keep current" if existing_allowlist else "allow open access")
-                + ")"
-            )
-            if allowed_users:
-                save_env_value("MATTERMOST_ALLOWED_USERS", allowed_users.replace(" ", ""))
-                print_success("Mattermost allowlist configured")
-            elif existing_allowlist:
-                print_success(
-                    f"Keeping existing Mattermost allowlist: {existing_allowlist}"
-                )
-            else:
-                print_info(
-                    "⚠️  No allowlist set - anyone who can message the bot can use it!"
-                )
-
-            # Home channel
-            print()
-            print_info("📬 Home Channel: where Hermes delivers cron job results and notifications.")
-            print_info("   To get a channel ID: click channel name → View Info → copy the ID")
-            print_info("   You can also set this later by typing /set-home in a Mattermost channel.")
-            home_channel = prompt("Home channel ID (leave empty to set later with /set-home)")
-            if home_channel:
-                save_env_value("MATTERMOST_HOME_CHANNEL", home_channel)
-
-    # ── Zulip ──
-    existing_zulip = get_env_value("ZULIP_API_KEY")
-    if existing_zulip:
-        print_info("Zulip: already configured")
-        if prompt_yes_no("Reconfigure Zulip?", False):
-            existing_zulip = None
-
-    if not existing_zulip and prompt_yes_no("Set up Zulip?", False):
-        print_info("Works with any Zulip server (cloud at zulipchat.com or self-hosted).")
-        print_info("   1. In Zulip: Settings → Your bots → Add a new bot")
-        print_info("   2. Choose 'Generic bot' and copy the email + API key")
-        print()
-        site_url = prompt("Zulip server URL (e.g. https://your-org.zulipchat.com)")
-        if site_url:
-            save_env_value("ZULIP_SITE_URL", site_url.rstrip("/"))
-        bot_email = prompt("Bot email address")
-        if bot_email:
-            save_env_value("ZULIP_BOT_EMAIL", bot_email)
-        api_key = prompt("Bot API key", password=True)
-        if api_key:
-            save_env_value("ZULIP_API_KEY", api_key)
-            print_success("Zulip credentials saved")
-
-            # Allowed users
-            print()
-            print_info("🔒 Security: Restrict who can use your bot")
-            print_info("   Zulip user emails are the same as their login email")
-            print()
-            allowed_users = prompt(
-                "Allowed user emails (comma-separated, leave empty for open access)"
-            )
-            if allowed_users:
-                save_env_value("ZULIP_ALLOWED_USERS", allowed_users.replace(" ", ""))
-                print_success("Zulip allowlist configured")
-            else:
-                print_info(
-                    "⚠️  No allowlist set - anyone who can message the bot can use it!"
-                )
-
-            # Home channel
-            print()
-            print_info("📬 Home Channel: where Hermes delivers cron job results and notifications.")
-            print_info("   Format: stream_name:topic (e.g. general:notifications)")
-            print_info("   You can also set this later by typing /set-home in Zulip.")
-            home_channel = prompt("Home channel stream:topic (leave empty to set later with /set-home)")
-            if home_channel:
-                save_env_value("ZULIP_HOME_CHANNEL", home_channel)
-
-    # ── WhatsApp ──
-    existing_whatsapp = get_env_value("WHATSAPP_ENABLED")
-    if not existing_whatsapp and prompt_yes_no("Set up WhatsApp?", False):
-        print_info("WhatsApp connects via a built-in bridge (Baileys).")
-        print_info("Requires Node.js. Run 'hermes whatsapp' for guided setup.")
-        print()
-        if prompt_yes_no("Enable WhatsApp now?", True):
-            save_env_value("WHATSAPP_ENABLED", "true")
-            print_success("WhatsApp enabled")
-            print_info("Run 'hermes whatsapp' to choose your mode (separate bot number")
-            print_info("or personal self-chat) and pair via QR code.")
-
-    # ── Webhooks ──
-    existing_webhook = get_env_value("WEBHOOK_ENABLED")
-    if existing_webhook:
-        print_info("Webhooks: already configured")
-        if prompt_yes_no("Reconfigure webhooks?", False):
-            existing_webhook = None
-
-    if not existing_webhook and prompt_yes_no("Set up webhooks? (GitHub, GitLab, etc.)", False):
-        print()
-        print_warning(
-            "⚠  Webhook and SMS platforms require exposing gateway ports to the"
-        )
-        print_warning(
-            "   internet. For security, run the gateway in a sandboxed environment"
-        )
-        print_warning(
-            "   (Docker, VM, etc.) to limit blast radius from prompt injection."
-        )
-        print()
-        print_info(
-            "   Full guide: https://hermes-agent.nousresearch.com/docs/user-guide/messaging/webhooks/"
-        )
-        print()
-
-        port = prompt("Webhook port (default 8644)")
-        if port:
-            try:
-                save_env_value("WEBHOOK_PORT", str(int(port)))
-                print_success(f"Webhook port set to {port}")
-            except ValueError:
-                print_warning("Invalid port number, using default 8644")
-
-        secret = prompt("Global HMAC secret (shared across all routes)", password=True)
-        if secret:
-            save_env_value("WEBHOOK_SECRET", secret)
-            print_success("Webhook secret saved")
-        else:
-            print_warning("No secret set — you must configure per-route secrets in config.yaml")
-
-        save_env_value("WEBHOOK_ENABLED", "true")
-        print()
-        print_success("Webhooks enabled! Next steps:")
-        from hermes_constants import display_hermes_home as _dhh
-        print_info(f"   1. Define webhook routes in {_dhh()}/config.yaml")
-        print_info("   2. Point your service (GitHub, GitLab, etc.) at:")
-        print_info("      http://your-server:8644/webhooks/<route-name>")
-        print()
-        print_info(
-            "   Route configuration guide:"
-        )
-        print_info(
-            "   https://hermes-agent.nousresearch.com/docs/user-guide/messaging/webhooks/#configuring-routes"
-        )
-        print()
-        print_info("   Open config in your editor:  hermes config edit")
+    for idx in selected:
+        name, _env_var, setup_func = _GATEWAY_PLATFORMS[idx]
+        setup_func()
 
     # ── Gateway Service Setup ──
     any_messaging = (
@@ -2744,7 +2295,6 @@ def setup_gateway(config: dict):
         or get_env_value("MATTERMOST_TOKEN")
         or get_env_value("MATRIX_ACCESS_TOKEN")
         or get_env_value("MATRIX_PASSWORD")
-        or get_env_value("ZULIP_API_KEY")
         or get_env_value("WHATSAPP_ENABLED")
         or get_env_value("WEBHOOK_ENABLED")
     )
@@ -2765,8 +2315,6 @@ def setup_gateway(config: dict):
             missing_home.append("Discord")
         if get_env_value("SLACK_BOT_TOKEN") and not get_env_value("SLACK_HOME_CHANNEL"):
             missing_home.append("Slack")
-        if get_env_value("ZULIP_API_KEY") and not get_env_value("ZULIP_HOME_CHANNEL"):
-            missing_home.append("Zulip")
 
         if missing_home:
             print()
