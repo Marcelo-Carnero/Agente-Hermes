@@ -2213,6 +2213,37 @@ def _setup_webhooks():
     print_info("   Open config in your editor:  hermes config edit")
 
 
+def _setup_zulip(config: dict):
+    """Configure Zulip bot integration."""
+    print_info("Create a bot at your Zulip organization settings → Bots → Add a new bot")
+    site_url = prompt("Zulip site URL (e.g., https://zulip.example.com)")
+    if site_url:
+        save_env_value("ZULIP_SITE_URL", site_url)
+    bot_email = prompt("Zulip bot email address")
+    if bot_email:
+        save_env_value("ZULIP_BOT_EMAIL", bot_email)
+    api_key = prompt("Zulip bot API key", password=True)
+    if api_key:
+        save_env_value("ZULIP_API_KEY", api_key)
+        print_success("Zulip bot configured")
+    # Optional: home stream/topic for cron delivery
+    home_stream = prompt("Home stream for cron delivery (leave empty to skip)")
+    if home_stream:
+        home_topic = prompt("Home topic (default: hermes)") or "hermes"
+        save_env_value("ZULIP_HOME_STREAM", home_stream)
+        save_env_value("ZULIP_HOME_TOPIC", home_topic)
+    # Allowed users (optional)
+    allowed_users = prompt("Allowed users' email (comma-separated, leave empty for open access)")
+    if allowed_users:
+        save_env_value("ZULIP_ALLOWED_USERS", allowed_users.replace(" ", ""))
+        print_success("Zulip allowlist configured")
+    print()
+    print_info("To get your Zulip credentials:")
+    print_info("  1. Go to your Zulip organization settings")
+    print_info("  2. Navigate to Bots → Add a new bot")
+    print_info("  3. Copy the bot email and API key")
+
+
 # Platform registry for the gateway checklist
 _GATEWAY_PLATFORMS = [
     ("Telegram", "TELEGRAM_BOT_TOKEN", _setup_telegram),
@@ -2221,6 +2252,7 @@ _GATEWAY_PLATFORMS = [
     ("Matrix", "MATRIX_ACCESS_TOKEN", _setup_matrix),
     ("Mattermost", "MATTERMOST_TOKEN", _setup_mattermost),
     ("WhatsApp", "WHATSAPP_ENABLED", _setup_whatsapp),
+    ("Zulip", "ZULIP_BOT_EMAIL", _setup_zulip),
     ("Webhooks (GitHub, GitLab, etc.)", "WEBHOOK_ENABLED", _setup_webhooks),
 ]
 
