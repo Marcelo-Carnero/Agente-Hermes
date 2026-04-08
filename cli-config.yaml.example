@@ -648,6 +648,7 @@ platform_toolsets:
 stt:
   enabled: true
   model: "whisper-1"  # whisper-1 (cheapest) | gpt-4o-mini-transcribe | gpt-4o-transcribe
+  device: "auto"      # "auto" (try GPU, fall back to CPU) | "cpu" | "cuda"
 
 # =============================================================================
 # Response Pacing (Messaging Platforms)
