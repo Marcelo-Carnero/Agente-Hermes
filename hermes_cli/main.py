@@ -45,6 +45,7 @@ Usage:
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -553,8 +554,37 @@ def _resolve_session_by_name_or_id(name_or_id: str) -> Optional[str]:
     return None
 
 
+def _launch_tui():
+    """Replace current process with the Ink TUI."""
+    tui_dir = PROJECT_ROOT / "ui-tui"
+
+    if not (tui_dir / "node_modules").exists():
+        print("TUI dependencies not installed.")
+        print(f"  cd {tui_dir} && npm install")
+        sys.exit(1)
+
+    tsx = tui_dir / "node_modules" / ".bin" / "tsx"
+    if tsx.exists():
+        argv = [str(tsx), "src/entry.tsx"]
+    else:
+        npm = shutil.which("npm")
+        if not npm:
+            print("npm not found in PATH. Source your nvm/node setup or set PATH.")
+            sys.exit(1)
+        argv = [npm, "start"]
+
+    try:
+        code = subprocess.call(argv, cwd=str(tui_dir))
+    except KeyboardInterrupt:
+        code = 130
+    sys.exit(code)
+
+
 def cmd_chat(args):
     """Run interactive chat CLI."""
+    if getattr(args, "tui", False) or os.environ.get("HERMES_TUI") == "1":
+        _launch_tui()
+
     # Resolve --continue into --resume with the latest CLI session or by name
     continue_val = getattr(args, "continue_last", None)
     if continue_val and not getattr(args, "resume", None):
@@ -4209,6 +4239,12 @@ For more help on a command:
         default=False,
         help="Include the session ID in the agent's system prompt"
     )
+    parser.add_argument(
+        "--tui",
+        action="store_true",
+        default=False,
+        help="Launch the Ink-based terminal UI instead of the classic REPL"
+    )
     
     subparsers = parser.add_subparsers(dest="command", help="Command to run")
     
@@ -4304,6 +4340,12 @@ For more help on a command:
         "--source",
         default=None,
         help="Session source tag for filtering (default: cli). Use 'tool' for third-party integrations that should not appear in user session lists."
+    )
+    chat_parser.add_argument(
+        "--tui",
+        action="store_true",
+        default=False,
+        help="Launch the Ink-based terminal UI instead of the classic REPL"
     )
     chat_parser.set_defaults(func=cmd_chat)
 
@@ -5545,27 +5587,20 @@ Examples:
     # Handle top-level --resume / --continue as shortcut to chat
     if (args.resume or args.continue_last) and args.command is None:
         args.command = "chat"
-        args.query = None
-        args.model = None
-        args.provider = None
-        args.toolsets = None
-        args.verbose = False
-        if not hasattr(args, "worktree"):
-            args.worktree = False
+        for attr, default in [("query", None), ("model", None), ("provider", None),
+                              ("toolsets", None), ("verbose", False), ("worktree", False)]:
+            if not hasattr(args, attr):
+                setattr(args, attr, default)
         cmd_chat(args)
         return
     
     # Default to chat if no command specified
     if args.command is None:
-        args.query = None
-        args.model = None
-        args.provider = None
-        args.toolsets = None
-        args.verbose = False
-        args.resume = None
-        args.continue_last = None
-        if not hasattr(args, "worktree"):
-            args.worktree = False
+        for attr, default in [("query", None), ("model", None), ("provider", None),
+                              ("toolsets", None), ("verbose", False), ("resume", None),
+                              ("continue_last", None), ("worktree", False)]:
+            if not hasattr(args, attr):
+                setattr(args, attr, default)
         cmd_chat(args)
         return
     
